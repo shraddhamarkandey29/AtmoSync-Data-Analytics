@@ -1,12 +1,15 @@
 """Read-only live data access for the Streamlit operations dashboard."""
 
 import os
+from pathlib import Path
 
+import pandas as pd
 import psycopg
 import snowflake.connector
 from dotenv import load_dotenv
 from psycopg.rows import dict_row
 
+from pipeline.weather_sensor import align_weather_sensor_observations
 from pipeline.spoilage_predictor import assess_spoilage_risk
 
 
@@ -38,16 +41,21 @@ SNOWFLAKE_SUMMARY_QUERY = """
 SELECT COUNT(*) AS TOTAL_READINGS,
        COUNT(DISTINCT EVENT_ID) AS DISTINCT_EVENT_IDS,
        COUNT_IF(EVENT_ID IS NOT NULL) AS EVENT_ID_READINGS
-FROM ATMOSYNC_DB.RAW_DATA.SENSOR_READINGS
+FROM SENSOR_READINGS
 """
 
 SNOWFLAKE_TREND_QUERY = """
-SELECT DATE_TRUNC('HOUR', TIMESTAMP) AS HOUR,
+WITH utc_clock AS (
+    SELECT CONVERT_TIMEZONE('UTC', CURRENT_TIMESTAMP())::TIMESTAMP_NTZ AS now_utc
+)
+SELECT DATE_TRUNC('HOUR', readings.TIMESTAMP) AS HOUR,
        COUNT(*) AS READING_COUNT,
-       AVG(TEMPERATURE) AS AVG_TEMPERATURE,
-       AVG(HUMIDITY) AS AVG_HUMIDITY
-FROM ATMOSYNC_DB.RAW_DATA.SENSOR_READINGS
-WHERE TIMESTAMP >= DATEADD(DAY, -7, CURRENT_TIMESTAMP())
+       AVG(readings.TEMPERATURE) AS AVG_TEMPERATURE,
+       AVG(readings.HUMIDITY) AS AVG_HUMIDITY
+FROM SENSOR_READINGS AS readings
+CROSS JOIN utc_clock
+WHERE readings.TIMESTAMP >= DATEADD(DAY, -7, utc_clock.now_utc)
+  AND readings.TIMESTAMP < utc_clock.now_utc
 GROUP BY 1
 ORDER BY 1
 """
@@ -55,10 +63,12 @@ ORDER BY 1
 SNOWFLAKE_RECENT_QUERY = """
 SELECT EVENT_ID, CONTAINER_ID, TIMESTAMP, TEMPERATURE, HUMIDITY, VIBRATION,
        PRODUCT, SOURCE
-FROM ATMOSYNC_DB.RAW_DATA.SENSOR_READINGS
+FROM SENSOR_READINGS
 ORDER BY TIMESTAMP DESC
 LIMIT 500
 """
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
 class DashboardConfigurationError(ValueError):
@@ -99,7 +109,7 @@ def load_postgres_analytics():
 
 
 def load_snowflake_analytics():
-    """Read Snowflake event counts and seven-day trends without writing data."""
+    """Read Snowflake event counts and seven-day UTC trends without writes."""
     _read_environment()
     required = ("SNOWFLAKE_ACCOUNT", "SNOWFLAKE_USER", "SNOWFLAKE_PASSWORD")
     missing = [name for name in required if not os.environ.get(name, "").strip()]
@@ -153,6 +163,34 @@ def load_snowflake_analytics():
         connection.close()
 
     return {"summary": summary, "trends": trends, "recent": recent}
+
+
+def load_weather_sensor_context():
+    """Load checked-in weather and simulated sensor files without joining blindly."""
+    weather_path = (
+        PROJECT_ROOT / "datasets" / "processed" / "cleaned_weather_data.csv"
+    )
+    sensor_path = (
+        PROJECT_ROOT / "datasets" / "processed" / "simulated_iot_data.csv"
+    )
+    for path in (weather_path, sensor_path):
+        if not path.is_file():
+            raise FileNotFoundError(
+                "Required local context dataset is missing: {}".format(path.name)
+            )
+
+    weather = pd.read_csv(weather_path, parse_dates=["DATE"])
+    sensors = pd.read_csv(sensor_path, parse_dates=["timestamp"])
+    alignment = align_weather_sensor_observations(
+        weather,
+        sensors,
+        container_to_city=None,
+    )
+    return {
+        "weather": weather,
+        "sensors": sensors,
+        "alignment": alignment,
+    }
 
 
 def assess_live_container(container):

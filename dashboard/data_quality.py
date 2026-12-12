@@ -27,4 +27,10 @@ def load_quality_metrics(report_path=DEFAULT_QUALITY_REPORT):
     ):
         raise ValueError("Quality report must contain a summary object.")
 
-    return build_quality_metrics(report["summary"])
+    generated_at = report.get("generated_at")
+    if generated_at is not None and not isinstance(generated_at, str):
+        raise ValueError("Quality report generated_at must be a string.")
+
+    metrics = build_quality_metrics(report["summary"])
+    metrics["generated_at"] = generated_at
+    return metrics

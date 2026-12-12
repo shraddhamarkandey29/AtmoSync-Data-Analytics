@@ -123,6 +123,7 @@ services:
       - "127.0.0.1:${STREAMLIT_PORT:-8501}:8501"
     volumes:
       - ./data:/app/data:ro
+      - ./datasets/processed:/app/datasets/processed:ro
     depends_on:
       postgres:
         condition: service_healthy

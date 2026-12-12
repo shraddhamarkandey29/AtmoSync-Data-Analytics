@@ -38,6 +38,7 @@ def test_load_quality_metrics_uses_exported_summary(tmp_path):
         "duplicate_readings": 0,
         "total_validation_errors": 1,
         "validity_percentage": 50.0,
+        "generated_at": "2026-11-23T21:32:27+00:00",
     }
 
 

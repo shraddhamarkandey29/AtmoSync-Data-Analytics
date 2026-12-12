@@ -114,6 +114,8 @@ def test_snowflake_dashboard_uses_unattended_role_and_read_only_queries(
     monkeypatch.setenv("SNOWFLAKE_PASSWORD", "test-only")
     monkeypatch.setenv("SNOWFLAKE_AUTHENTICATOR", "snowflake")
     monkeypatch.setenv("SNOWFLAKE_ROLE", "SYSADMIN")
+    monkeypatch.setenv("SNOWFLAKE_DATABASE", "CUSTOM_DB")
+    monkeypatch.setenv("SNOWFLAKE_SCHEMA", "CUSTOM_SCHEMA")
 
     result = live_data.load_snowflake_analytics()
 
@@ -126,10 +128,23 @@ def test_snowflake_dashboard_uses_unattended_role_and_read_only_queries(
     assert result["recent"] == []
     assert connect_args["role"] == "SYSADMIN"
     assert connect_args["password"] == "test-only"
+    assert connect_args["database"] == "CUSTOM_DB"
+    assert connect_args["schema"] == "CUSTOM_SCHEMA"
     assert connection.closed
     assert all(
-        query.lstrip().upper().startswith("SELECT")
+        query.lstrip().upper().startswith(("SELECT", "WITH"))
         for query in connection.cursor_instance.queries
+    )
+    assert all(
+        "ATMOSYNC_DB.RAW_DATA.SENSOR_READINGS" not in query
+        and "FROM SENSOR_READINGS" in query
+        for query in connection.cursor_instance.queries
+    )
+    assert "CONVERT_TIMEZONE('UTC', CURRENT_TIMESTAMP())" in (
+        live_data.SNOWFLAKE_TREND_QUERY
+    )
+    assert "readings.TIMESTAMP < utc_clock.now_utc" in (
+        live_data.SNOWFLAKE_TREND_QUERY
     )
 
 
@@ -154,3 +169,13 @@ def test_dashboard_risk_uses_registered_limits_and_handles_no_data():
 
     assert risk["risk_level"] == "HIGH"
     assert risk["deviation_count"] == 3
+
+
+def test_local_weather_sensor_context_does_not_invent_a_join():
+    result = live_data.load_weather_sensor_context()
+
+    assert not result["weather"].empty
+    assert not result["sensors"].empty
+    assert result["alignment"]["status"] == "missing_location_mapping"
+    assert result["alignment"]["matched_rows"] == 0
+    assert result["alignment"]["matches"].empty

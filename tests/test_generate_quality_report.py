@@ -1,6 +1,10 @@
 import json
 
-from pipeline.generate_quality_report import generate_quality_report
+from pipeline.data_quality import check_data_quality
+from pipeline.generate_quality_report import (
+    generate_quality_report,
+    generate_sensor_readings,
+)
 
 
 def controlled_readings():
@@ -52,3 +56,10 @@ def test_generate_quality_report_rejects_non_batch_readings(tmp_path):
         assert str(error) == "readings must be a list or tuple."
     else:
         raise AssertionError("Expected TypeError")
+
+
+def test_simulated_quality_batch_has_unique_timestamps_per_container():
+    summary = check_data_quality(generate_sensor_readings())
+
+    assert summary["total_readings"] == 30
+    assert summary["duplicate_readings"] == 0

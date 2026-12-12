@@ -11,6 +11,11 @@ from dashboard.live_data import (
     assess_live_container,
     load_postgres_analytics,
     load_snowflake_analytics,
+    load_weather_sensor_context,
+)
+from pipeline.arbitrage import (
+    evaluate_arbitrage_opportunities,
+    synthetic_demo_market_inputs,
 )
 
 
@@ -29,15 +34,27 @@ def cached_snowflake_analytics():
     return load_snowflake_analytics()
 
 
+@st.cache_data(show_spinner=False)
+def cached_weather_sensor_context():
+    return load_weather_sensor_context()
+
+
 def clear_live_data_cache():
     cached_postgres_analytics.clear()
     cached_snowflake_analytics.clear()
+    cached_weather_sensor_context.clear()
 
 
 st.button("Refresh live data", on_click=clear_live_data_cache)
 
-operations_tab, history_tab, quality_tab = st.tabs(
-    ["Live Operations & Risk", "Snowflake Analytics", "Data Quality Report"]
+operations_tab, history_tab, arbitrage_tab, context_tab, quality_tab = st.tabs(
+    [
+        "Live Operations & Risk",
+        "Snowflake Analytics",
+        "Market Opportunity Demo",
+        "Weather & Sensor Context",
+        "Data Quality Report",
+    ]
 )
 
 with operations_tab:
@@ -71,6 +88,12 @@ with operations_tab:
         for column, (label, value) in zip(columns, operational_kpis):
             column.metric(label, value)
 
+        selected_containers = st.multiselect(
+            "Filter containers",
+            options=[row["container_id"] for row in containers],
+            default=[row["container_id"] for row in containers],
+        )
+
         outbox_columns = st.columns(3)
         for column, (label, key) in zip(
             outbox_columns,
@@ -82,9 +105,18 @@ with operations_tab:
         ):
             column.metric(label, outbox[key])
 
-        if containers:
+        visible_containers = [
+            row for row in containers
+            if row["container_id"] in selected_containers
+        ]
+        visible_risks = [
+            risk
+            for row, risk in zip(containers, risks)
+            if row["container_id"] in selected_containers
+        ]
+        if visible_containers:
             rows = []
-            for container, risk in zip(containers, risks):
+            for container, risk in zip(visible_containers, visible_risks):
                 rows.append(
                     {
                         "Container": container["container_id"],
@@ -98,13 +130,19 @@ with operations_tab:
                         "Reason": "; ".join(risk["reasons"]),
                     }
                 )
-            st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
+            st.dataframe(
+                pd.DataFrame(rows),
+                hide_index=True,
+                width="stretch",
+            )
             st.caption(
                 "Risk levels count registered operating-limit deviations; "
                 "they are not spoilage probabilities or validated food-safety advice."
             )
-        else:
+        elif not containers:
             st.info("No registered containers are available in PostgreSQL.")
+        else:
+            st.info("No containers match the selected filter.")
 
 with history_tab:
     st.subheader("Snowflake historical sensor events")
@@ -138,23 +176,181 @@ with history_tab:
         trends = pd.DataFrame(snowflake_data["trends"])
         if not trends.empty:
             trends["hour"] = pd.to_datetime(trends["hour"])
-            st.subheader("Hourly readings (last seven days)")
-            st.line_chart(
-                trends.set_index("hour")[["reading_count"]],
-            )
-            st.subheader("Hourly sensor averages")
-            st.line_chart(
-                trends.set_index("hour")[
-                    ["avg_temperature", "avg_humidity"]
-                ],
-            )
+            st.subheader("Hourly readings (UTC, last seven days)")
+            hourly = trends.set_index("hour")
+            if len(hourly) == 1:
+                st.info(
+                    "All {} matching readings fall within one UTC hour. "
+                    "Showing bars because a single point cannot form a visible "
+                    "line.".format(int(hourly["reading_count"].iloc[0]))
+                )
+                st.bar_chart(hourly[["reading_count"]])
+                st.subheader("Hourly sensor averages (UTC)")
+                temperature_column, humidity_column = st.columns(2)
+                temperature_column.bar_chart(hourly[["avg_temperature"]])
+                humidity_column.bar_chart(hourly[["avg_humidity"]])
+                temperature_column.caption("Average temperature (°C)")
+                humidity_column.caption("Average humidity (%)")
+            else:
+                st.line_chart(hourly[["reading_count"]])
+                st.subheader("Hourly sensor averages (UTC)")
+                st.line_chart(
+                    hourly[["avg_temperature", "avg_humidity"]],
+                )
         else:
-            st.info("No Snowflake readings were recorded in the last seven days.")
+            st.info(
+                "No readings have a UTC measurement timestamp in the last "
+                "seven days. The historical total above can include older "
+                "records outside this chart window."
+            )
 
         recent = pd.DataFrame(snowflake_data["recent"])
         if not recent.empty:
+            container_options = sorted(
+                recent["container_id"].dropna().unique().tolist()
+            )
+            selected_containers = st.multiselect(
+                "Filter recent records by container",
+                options=container_options,
+                default=container_options,
+            )
+            recent = recent.loc[
+                recent["container_id"].isin(selected_containers)
+            ]
             st.subheader("Latest Snowflake records")
-            st.dataframe(recent, hide_index=True, use_container_width=True)
+            if recent.empty:
+                st.info("No recent records match the selected containers.")
+            else:
+                st.dataframe(recent, hide_index=True, width="stretch")
+
+with arbitrage_tab:
+    st.subheader("Price spread and route-cost calculator")
+    st.warning(
+        "SYNTHETIC DEMONSTRATION ONLY — all quotes, routes, costs, and "
+        "DEMO-CREDITS values below are fictional. No live market feed exists "
+        "in this project; do not use these results for purchasing decisions."
+    )
+    minimum_margin = st.number_input(
+        "Minimum net margin (DEMO-CREDITS per DEMO-UNIT)",
+        min_value=0.0,
+        value=0.0,
+        step=0.05,
+        key="arbitrage_min_margin",
+    )
+    minimum_return = st.number_input(
+        "Minimum estimated return (%)",
+        min_value=0.0,
+        value=0.0,
+        step=0.5,
+        key="arbitrage_min_return",
+    )
+    maximum_age = st.slider(
+        "Maximum quote age (hours)",
+        min_value=1.0,
+        max_value=72.0,
+        value=24.0,
+        step=1.0,
+    )
+    demo_quotes, demo_routes = synthetic_demo_market_inputs()
+    opportunities = evaluate_arbitrage_opportunities(
+        demo_quotes,
+        demo_routes,
+        minimum_net_margin=minimum_margin,
+        minimum_return_pct=minimum_return,
+        maximum_quote_age_hours=maximum_age,
+    )
+    if opportunities:
+        st.caption(
+            "Ranked by estimated net margin per unit after the supplied "
+            "synthetic route cost. This is a calculation demonstration, "
+            "not a verified trade opportunity."
+        )
+        st.dataframe(
+            pd.DataFrame(opportunities),
+            hide_index=True,
+            width="stretch",
+        )
+        chart_data = pd.DataFrame(opportunities).set_index("rank")[
+            ["estimated_net_margin_per_unit"]
+        ]
+        st.bar_chart(chart_data)
+    else:
+        st.info("No synthetic examples meet the selected thresholds.")
+
+with context_tab:
+    st.subheader("Separate historical weather and simulated sensor context")
+    try:
+        context_data = cached_weather_sensor_context()
+    except (OSError, ValueError, pd.errors.ParserError) as error:
+        st.error(
+            "Local context datasets could not be loaded ({}).".format(
+                type(error).__name__
+            )
+        )
+    else:
+        weather = context_data["weather"]
+        sensors = context_data["sensors"]
+        alignment = context_data["alignment"]
+        weather_start = weather["DATE"].min().date()
+        weather_end = weather["DATE"].max().date()
+        sensor_start = sensors["timestamp"].min()
+        sensor_end = sensors["timestamp"].max()
+        st.info(
+            "No defensible row-level join is available: the weather file is "
+            "city-keyed, the sensor snapshot has container IDs but no "
+            "location mapping, and the datasets cover different dates. "
+            "Nothing is imputed or joined."
+        )
+        st.write(
+            "Weather date span:",
+            str(weather_start),
+            "to",
+            str(weather_end),
+            "| Sensor timestamp span (UTC):",
+            str(sensor_start),
+            "to",
+            str(sensor_end),
+        )
+        st.metric(
+            "Preliminary UTC calendar-date overlap (not location-aligned)",
+            alignment["preliminary_utc_calendar_date_overlap"],
+        )
+
+        weather_city = st.selectbox(
+            "Historical weather city",
+            options=sorted(weather["City"].dropna().unique().tolist()),
+        )
+        sensor_container = st.selectbox(
+            "Simulated sensor container",
+            options=sorted(sensors["container_id"].dropna().unique().tolist()),
+        )
+        weather_view = weather.loc[weather["City"] == weather_city].sort_values(
+            "DATE"
+        )
+        sensor_view = sensors.loc[
+            sensors["container_id"] == sensor_container
+        ].sort_values("timestamp")
+        sensor_view = sensor_view.assign(
+            elapsed_seconds=(
+                sensor_view["timestamp"] - sensor_view["timestamp"].min()
+            ).dt.total_seconds()
+        ).set_index("elapsed_seconds")
+        weather_chart, sensor_chart = st.columns(2)
+        with weather_chart:
+            st.caption("Historical city weather — °C, dates shown in source timezone")
+            st.line_chart(weather_view.set_index("DATE")[["TAVG", "TMIN", "TMAX"]])
+        with sensor_chart:
+            st.caption(
+                "Simulated container readings — not live telemetry; "
+                "x-axis is elapsed seconds from the first selected reading."
+            )
+            for variable, label in (
+                ("temperature", "Temperature (°C)"),
+                ("humidity", "Humidity (%)"),
+                ("vibration", "Vibration (g)"),
+            ):
+                st.caption(label)
+                st.line_chart(sensor_view[[variable]])
 
 with quality_tab:
     st.subheader("Exported sensor data-quality report")
@@ -169,6 +365,8 @@ with quality_tab:
                 "`python -m pipeline.generate_quality_report`."
             )
         else:
+            if metrics.get("generated_at"):
+                st.caption("Report generated: {}".format(metrics["generated_at"]))
             columns = st.columns(5)
             kpis = (
                 ("Total Readings", metrics["total_readings"]),

@@ -1,7 +1,7 @@
 """Generate stateful simulated sensor readings."""
 
 import random
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from .config import (
     ABNORMAL_HUMIDITY_RANGE,
@@ -62,11 +62,18 @@ def generate_reading(container_id: str, sensor_state: dict) -> dict:
     }
     sensor_state.update(next_state)
 
+    timestamp = datetime.now(timezone.utc)
+    timestamp = timestamp.replace(
+        microsecond=(timestamp.microsecond // 1000) * 1000
+    )
+    previous_timestamp = sensor_state.get("_last_timestamp")
+    if previous_timestamp is not None and timestamp <= previous_timestamp:
+        timestamp = previous_timestamp + timedelta(milliseconds=1)
+    sensor_state["_last_timestamp"] = timestamp
+
     reading = {
         "container_id": container_id,
-        "timestamp": datetime.now(timezone.utc).isoformat(
-            timespec="milliseconds"
-        ),
+        "timestamp": timestamp.isoformat(timespec="milliseconds"),
         **next_state,
     }
 

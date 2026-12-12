@@ -337,15 +337,32 @@ file path or underlying filesystem details.
 
 ## Streamlit live analytics dashboard
 
-The dashboard combines three data views:
+The dashboard combines live data with separately labeled local analysis:
 
 - **Live Operations & Risk** reads container registrations, each container's
   latest PostgreSQL reading, and outbox counts. It assesses readings against
   that container's registered temperature, humidity, and vibration limits.
 - **Snowflake Analytics** reads event totals, distinct event IDs, the last
   seven days of hourly trends, and up to 500 latest rows from
-  `ATMOSYNC_DB.RAW_DATA.SENSOR_READINGS`.
-- **Data Quality Report** displays the optional simulator-derived report.
+  `SENSOR_READINGS` in the configured Snowflake database and schema (defaults:
+  `ATMOSYNC_DB.RAW_DATA`). Event timestamps are stored as UTC
+  `TIMESTAMP_NTZ`; the chart query converts its current-time cutoff to UTC.
+  When readings occupy only one hour, the dashboard uses bars because a
+  single-point line chart has no visible segment. An empty chart window states
+  that older historical readings may still contribute to the total.
+- **Data Quality Report** displays the optional simulator-derived report and
+  its generation time. The report file is a snapshot; run
+  `python -m pipeline.generate_quality_report` to refresh it. The simulator
+  keeps successive timestamps unique even when the host clock repeats within
+  the same millisecond.
+- **Market Opportunity Demo** runs the price-spread and route-cost
+  calculation against clearly fictional `DEMO-CREDITS` examples. Thresholds
+  are configurable; no live price or route feed exists, so results are not
+  real trading opportunities.
+- **Weather & Sensor Context** charts the checked-in historical city-weather
+  snapshot separately from the simulated sensor snapshot. The dashboard does
+  not join them: no verified container-to-city mapping exists, and their dates
+  do not overlap.
 
 Database results are cached for 30 seconds; use **Refresh live data** to
 request an immediate refresh. Configure the
@@ -371,7 +388,8 @@ python -m streamlit run dashboard/app.py
 ```
 
 Each live data source reports its own connection status; a database outage
-does not hide the other dashboard tabs or the local report.
+does not hide the local context charts or report. Compose mounts the two
+processed CSV files read-only for the dashboard context view.
 
 ## Risk assessment
 
@@ -566,18 +584,16 @@ exists and represents the intended historical dataset.
 
 ### Remaining project objectives
 
-- The team-plan notebooks, exploratory analysis/insights, and visualization
-  deliverables are not present in this repository; the weather cleaning and
-  validation scripts are present.
-- Micro-climate arbitrage profitability and financial exposure are not
-  calculated because no verified market-price feed, business rules, or
-  financial/risk marts are provisioned.
+- The weather and sensor EDA notebooks and a synthetic-only arbitrage
+  calculation demonstration are present. Real arbitrage opportunities and
+  financial exposure remain unavailable because there is no verified
+  market-price/route feed, business rules, or financial mart.
 - Risk assessment currently evaluates a single latest reading against
   registered limits. It does not model exposure duration, predict spoilage,
   or estimate loss; the heuristic is not validated food-safety advice.
-- Weather data cleaning is separate from the operational sensor flow; there
-  is no verified Snowflake weather-table ingestion or joined live
-  weather/sensor analysis in this branch.
+- Weather and sensor snapshots are charted separately; a defensible join
+  requires validated container-to-city mappings and overlapping observation
+  dates. The project has no verified Snowflake weather-table ingestion.
 - Superset remains deferred until the missing marts, data definitions, and
   deployment configuration are supplied.
 
