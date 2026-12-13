@@ -323,7 +323,20 @@ print(metrics["validity_percentage"])
 The returned metrics include reading counts, the total number of validation
 errors, and the validity percentage (rounded to two decimal places).
 
-Export the summary as a formatted JSON report with a generation timestamp:
+The default report command validates the checked-in
+`datasets/processed/simulated_iot_data.csv` snapshot; it does not generate a
+new sensor batch. The report records its source, simulated-data classification,
+and row count in `provenance`. Regenerate the current report with:
+
+```powershell
+python -m pipeline.generate_quality_report
+```
+
+The current snapshot contains 30 valid readings, 0 invalid readings, and 0
+duplicate readings. These counts describe the checked-in simulated snapshot,
+not the live PostgreSQL pipeline.
+
+Export a caller-provided summary as formatted JSON with a generation timestamp:
 
 ```python
 from pipeline.data_quality_report import export_quality_report
@@ -340,8 +353,11 @@ file path or underlying filesystem details.
 The dashboard combines live data with separately labeled local analysis:
 
 - **Live Operations & Risk** reads container registrations, each container's
-  latest PostgreSQL reading, and outbox counts. It assesses readings against
-  that container's registered temperature, humidity, and vibration limits.
+  latest PostgreSQL reading, up to 500 readings per container from the last
+  24 hours, and outbox counts. It assesses readings against that container's
+  registered temperature, humidity, and vibration limits. History metrics
+  count sampled threshold excursions; they do not infer continuous exposure
+  time or spoilage probability.
 - **Snowflake Analytics** reads event totals, distinct event IDs, the last
   seven days of hourly trends, and up to 500 latest rows from
   `SENSOR_READINGS` in the configured Snowflake database and schema (defaults:
@@ -350,19 +366,19 @@ The dashboard combines live data with separately labeled local analysis:
   When readings occupy only one hour, the dashboard uses bars because a
   single-point line chart has no visible segment. An empty chart window states
   that older historical readings may still contribute to the total.
-- **Data Quality Report** displays the optional simulator-derived report and
-  its generation time. The report file is a snapshot; run
-  `python -m pipeline.generate_quality_report` to refresh it. The simulator
-  keeps successive timestamps unique even when the host clock repeats within
-  the same millisecond.
+- **Data Quality Report** displays the checked-in simulated-sensor snapshot
+  report, its generation time, and source provenance. The default report
+  generator validates the existing CSV rather than making fresh readings.
 - **Market Opportunity Demo** runs the price-spread and route-cost
-  calculation against clearly fictional `DEMO-CREDITS` examples. Thresholds
-  are configurable; no live price or route feed exists, so results are not
-  real trading opportunities.
+  calculation against clearly fictional `DEMO-CREDITS` examples. Sample buy
+  prices, sell prices, route costs, margin/return thresholds, and quote age
+  are configurable. No live price or route feed is configured, so results
+  are not real trading opportunities.
 - **Weather & Sensor Context** charts the checked-in historical city-weather
   snapshot separately from the simulated sensor snapshot. The dashboard does
-  not join them: no verified container-to-city mapping exists, and their dates
-  do not overlap.
+  not join them: the 483 weather rows cover 21 cities from 2024-03-25 through
+  2024-04-16, while the 30 simulated sensor rows cover 2026-11-23. No verified
+  container-to-city mapping exists, and the observation dates do not overlap.
 
 Database results are cached for 30 seconds; use **Refresh live data** to
 request an immediate refresh. Configure the
@@ -391,7 +407,60 @@ Each live data source reports its own connection status; a database outage
 does not hide the local context charts or report. Compose mounts the two
 processed CSV files read-only for the dashboard context view.
 
-## Risk assessment
+## Market price and freight providers
+
+`pipeline.market_data` defines `MarketPriceProvider` and
+`FreightCostProvider` interfaces and routes both provider results through the
+shared validation, per-unit margin calculation, freshness filtering, and
+opportunity ranker in `pipeline.arbitrage`. A data.gov.in Agmarknet adapter is
+available when API access is configured. It requires `DATA_GOV_IN_API_KEY`,
+`AGMARKNET_RESOURCE_ID`, explicit source-to-canonical product mappings,
+source and canonical price units, a conversion factor, currency, and the
+source timezone. Configure the adapter in Python rather than putting secrets
+in source code:
+
+```python
+from pipeline.market_data import DataGovInAgmarknetProvider
+
+prices = DataGovInAgmarknetProvider.from_environment(
+    product_mapping={"Tomato": "tomato"},
+    source_price_unit="quintal",
+    canonical_unit="kg",
+    price_to_canonical_unit_factor=0.01,
+    currency="INR",
+)
+```
+
+The adapter skips unmapped commodities and rejects source-unit mismatches.
+Agmarknet day-only observations are marked as day precision and interpreted
+at midnight in the configured source timezone; the adapter does not invent an
+intraday time. The shared ranker retains the latest fresh quote per product,
+currency, unit, and market. Equal-time duplicates are resolved by a stable
+source-label/price tie-break, not by input order or an assertion of source
+reliability. External rows are marked `EXTERNAL INPUT — SOURCE NOT VERIFIED`:
+the source feed and commodity equivalence still need operational verification.
+`CsvFreightCostProvider` reads route, currency, unit, cost, attribution, and
+synthetic classification from an explicitly configured CSV. Route costs must
+match quote currency and normalized unit. No Agmarknet credential/resource
+configuration or verified freight quotes are present in this project, so the
+dashboard intentionally remains in synthetic-only demo mode.
+
+## Weather-to-sensor alignment
+
+`pipeline.weather_sensor.align_weather_sensor_observations()` supports a
+defensible join only when the caller provides a verified
+`container_id -> weather City` mapping. Sensor timestamps are interpreted as
+UTC only when they contain timezone information; naive timestamps are excluded
+rather than assumed to be UTC. Aware timestamps are converted to each mapped
+city's weather timezone and matched by local calendar date. The result reports
+missing mappings, timezone-naive/invalid timestamps, mapped/location rows,
+preliminary UTC-date overlap, and matched-row count; it never infers a city
+from a container ID or route. The checked-in 30-row sensor snapshot has
+timezone-naive timestamps, its dates do not overlap the 483-row weather
+snapshot, and no verified location mapping exists, so the dashboard shows the
+weather and sensor series separately.
+
+## Risk assessment and labelled-data model workflow
 
 `pipeline.spoilage_predictor.assess_spoilage_risk` evaluates readings against
 registered container limits when supplied, or simulator-wide baselines for
@@ -400,7 +469,60 @@ range, `ELEVATED` means one of temperature/humidity/vibration is outside its
 range, and `HIGH` means at least two are outside. Invalid readings are marked
 `UNKNOWN` and include validation reasons. These transparent rule-based levels
 are operational indicators, not spoilage probabilities or validated
-food-safety advice.
+food-safety advice. The dashboard also summarizes recent valid/invalid sample
+counts and per-sensor excursions against each registered container's limits.
+It intentionally reports sampled observations, not exposure duration: sensor
+sampling gaps and the product-specific effects of excursions are unknown.
+
+No suitable labelled spoilage time-series dataset is checked in, so no model
+has been trained on project data and no project accuracy is claimed. The
+rule-based assessment above remains the operational baseline. An optional
+training and chronological evaluation pipeline is available for future
+labelled shipments:
+
+```powershell
+python -m pip install -r requirements-dev.txt
+python -m pipeline.spoilage_ml path\to\labelled_sensor_readings.csv
+```
+
+The CSV contract requires these columns: `shipment_id`, timezone-aware ISO
+8601 `timestamp`, numeric `temperature`, `humidity`, and `vibration`,
+`spoilage_outcome` (`0` or `1`), timezone-aware `prediction_cutoff`, positive
+`prediction_lead_hours`, and timezone-aware `outcome_at`. The lead hours must
+match the time from the prediction cutoff to outcome time. Each shipment must
+have one consistent label, cutoff, lead time, and outcome time. Feature
+engineering excludes every reading after the cutoff and aggregates only
+readings available at or before it (mean, minimum, maximum, standard deviation,
+and count) into one shipment-level example. A class-balanced random forest is
+evaluated with a chronological holdout by prediction cutoff; training labels
+must have matured before the validation cutoff, and intervening shipments are
+embargoed. The pipeline
+reports accuracy, balanced accuracy, precision, recall, F1, ROC-AUC, average
+precision, Brier score, confusion matrix, class prevalence, and majority-class
+baseline scores only when both classes are present in both partitions. It
+rejects insufficient or class-incomplete splits rather than silently falling
+back to random validation. These metrics are meaningful only with
+independently verified labels, representative shipments, a defensible
+prediction horizon and outcome definition, comparison with the rule-based
+baseline, and further external validation.
+
+A defensible labelled dataset should include:
+
+- Timestamped temperature, humidity, and vibration observations with units,
+  sensor/container IDs, sampling cadence, calibration/quality flags, and
+  missing-data indicators.
+- A stable shipment or product-lot ID linking every sensor sequence to an
+  independently verified outcome, including the outcome definition, label
+  time, inspection/lab source, and censored or inconclusive outcomes.
+- Product type, packaging, initial condition, storage setpoint, shipment
+  start/end, route/transit context, and time outside refrigeration where
+  measured. These fields are needed to distinguish product-specific effects
+  from sensor correlations.
+- Enough positive and negative outcomes across separate shipments and time
+  periods for group-wise and temporal holdouts. Validation must split by
+  shipment/lot (not random sensor rows), report class prevalence, confusion
+  matrix, precision/recall, PR-AUC and calibration, and compare with a
+  documented rule baseline before any deployment claim.
 
 ## Exploratory data analysis notebooks
 
@@ -428,10 +550,10 @@ repository root or `notebooks/` working directory. Matplotlib is declared in
 fabricated. See each notebook's interpretation-boundary section before using
 its descriptive statistics.
 
-## Generate and view sensor data quality
+## Regenerate and view sensor data quality
 
-Generate a report from readings produced by the existing simulated sensor
-implementation:
+Regenerate the report by checking the existing simulated sensor snapshot
+(without creating another simulated batch):
 
 ```powershell
 python -m pipeline.generate_quality_report
@@ -573,29 +695,72 @@ historical sensor values from Snowflake. The exported data-quality report
 remains a separate simulator-based view. Historical weather datasets are not
 presented as live sensor readings.
 
-Superset is **not configured or included in Compose**. It could query the
-existing Snowflake sensor table, but the project's cited Superset dashboards
-also require risk marts, market-price, and financial tables that are not
-provisioned or verified in this branch. Those dashboards should not be
-presented as complete until those sources and their definitions are available.
-The existing remote SQL examples reference
+Superset is available as an optional Compose profile. It uses the official
+Apache Superset 6.0.0 image with the PostgreSQL driver installed, stores its
+metadata in a separate `superset_metadata` database on the existing persistent
+PostgreSQL volume, and provisions a PostgreSQL source connection using a
+dedicated `atmosync_superset_reader` role. The bootstrap restricts this role to
+CONNECT, `public` schema USAGE, and SELECT on the existing
+`public.mart_live_monitoring` view; it verifies role attributes and effective
+privileges in PostgreSQL. It does not use the project application role for the
+Superset data source. To prevent PostgreSQL's default PUBLIC TEMP grant from
+letting the reader create temporary objects, initialization revokes TEMP from
+PUBLIC on the project database; other non-superuser clients that rely on
+temporary tables may need an explicit grant. Generate separate ignored
+environment files for the Superset administrator and data-reader credentials,
+then start the profile:
+
+```powershell
+python superset\generate_local_env.py
+python superset\generate_data_reader_env.py
+docker compose --env-file .env --env-file .superset.local.env --env-file .superset.data.env --profile superset up -d --build superset
+docker compose --env-file .env --env-file .superset.local.env --env-file .superset.data.env --profile superset ps
+```
+
+Open `http://localhost:8088` and sign in as `atmosync-admin`; its generated
+password is stored only in the ignored `.superset.local.env`. The deployed
+instance has the `public.mart_live_monitoring` dataset and a published
+[AtmoSync Live Container Monitoring dashboard](http://localhost:8088/superset/dashboard/atmosync-live-container-monitoring/).
+Its table chart runs against the project's existing PostgreSQL view and
+currently returns three container rows. On a fresh Superset metadata database,
+the idempotent `superset-init` bootstrap creates the supported dataset,
+table chart, and published dashboard when missing, and leaves matching
+persisted objects in place. The bootstrap checks the PostgreSQL row count,
+reader-role attributes, and effective CONNECT/schema/view privileges; the
+read-only transaction setting is defense in depth, not the permission control.
+The source connection also disables SQL Lab data-changing options. Keep both
+ignored credential files local; neither replaces or modifies `.env`. Do not
+remove the `superset_metadata` database or the `postgres_data` volume to stop
+Superset.
+
+The Superset dashboard must not imply real prices, route costs, or spoilage
+labels: none are verified in these tables. No unsupported risk, financial, or
+weather marts were added. The existing remote SQL examples reference
 `ATMOSYNC_DB.RAW_DATA.WEATHER_DATA`; use them only after confirming that table
-exists and represents the intended historical dataset.
+exists and represents the intended historical dataset. The checked-in weather
+CSV is not loaded into Snowflake.
 
-### Remaining project objectives
+### Current implementation status and external data dependencies
 
-- The weather and sensor EDA notebooks and a synthetic-only arbitrage
-  calculation demonstration are present. Real arbitrage opportunities and
-  financial exposure remain unavailable because there is no verified
-  market-price/route feed, business rules, or financial mart.
-- Risk assessment currently evaluates a single latest reading against
-  registered limits. It does not model exposure duration, predict spoilage,
-  or estimate loss; the heuristic is not validated food-safety advice.
-- Weather and sensor snapshots are charted separately; a defensible join
-  requires validated container-to-city mappings and overlapping observation
-  dates. The project has no verified Snowflake weather-table ingestion.
-- Superset remains deferred until the missing marts, data definitions, and
-  deployment configuration are supplied.
+- Market-provider interfaces, Agmarknet adapter, explicit unit normalization,
+  route-cost CSV provider, net-margin ranking, and input validation are
+  implemented and tested. Live prices still require an API key, resource ID,
+  verified product mapping, and source review; real transport costs require
+  dated carrier quotes or shipment invoices matched to route, vehicle, load,
+  and refrigeration service. The dashboard remains synthetic-only.
+- No labelled spoilage outcomes exist in the checked-in datasets. The
+  rule-based baseline is preserved, and a shipment-level feature engineering,
+  chronological validation, random-forest training, and metrics workflow is
+  ready for the documented labelled CSV contract. Do not interpret that
+  workflow as a trained or validated project model.
+- Weather and sensor snapshots are charted separately and the explicit
+  mapping/timezone join helper is tested. A real join remains blocked by the
+  absent verified container-to-city mapping and non-overlapping dates. There is
+  no verified Snowflake weather-table ingestion.
+- Superset's optional Compose profile uses persistent metadata, read-only
+  project data access, and an idempotent bootstrap for the supported dataset,
+  chart, and dashboard. Only the existing operational monitoring view is
+  modeled; no missing financial, risk, or weather data is invented.
 
 ### Limitations and manual verification
 

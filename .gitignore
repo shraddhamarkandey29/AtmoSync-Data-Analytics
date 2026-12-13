@@ -1,5 +1,7 @@
 **pycache**/
 *.py[cod]
 .env
+.superset.local.env
+.superset.data.env
 
 data/reports/

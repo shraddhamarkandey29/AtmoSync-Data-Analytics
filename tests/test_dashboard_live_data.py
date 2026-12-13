@@ -9,6 +9,7 @@ class FakePostgresConnection:
     def __init__(self):
         self.queries = []
         self.closed = False
+        self.current_query = None
 
     def __enter__(self):
         return self
@@ -18,11 +19,24 @@ class FakePostgresConnection:
 
     def execute(self, query):
         self.queries.append(query)
-        if "FROM containers AS c" in query:
-            return self
+        self.current_query = query
         return self
 
     def fetchall(self):
+        if self.current_query == live_data.POSTGRES_RECENT_READINGS_QUERY:
+            return [
+                {
+                    "container_id": "C-1",
+                    "timestamp": datetime(2026, 12, 12, 10, 0),
+                    "temperature": 4.0,
+                    "humidity": 70.0,
+                    "vibration": 0.2,
+                    "min_temp_c": 2.0,
+                    "max_temp_c": 8.0,
+                    "max_humidity_pct": 85.0,
+                    "max_vibration_g": 0.5,
+                }
+            ]
         return [{"container_id": "C-1", "event_id": "event-1"}]
 
     def fetchone(self):
@@ -47,10 +61,18 @@ def test_postgres_dashboard_reads_live_containers_and_outbox(monkeypatch):
     assert result["containers"] == [
         {"container_id": "C-1", "event_id": "event-1"}
     ]
+    assert len(result["recent_readings"]) == 1
+    assert result["recent_readings"][0]["timestamp"] == (
+        "2026-12-12T10:00:00"
+    )
     assert result["outbox"] == {"delivered": 30, "pending": 0, "failed": 0}
     assert connect_args["row_factory"] is live_data.dict_row
-    assert len(connection.queries) == 2
+    assert len(connection.queries) == 3
     assert all(query.lstrip().startswith("SELECT") for query in connection.queries)
+    assert "NOW() - INTERVAL '24 hours'" in (
+        live_data.POSTGRES_RECENT_READINGS_QUERY
+    )
+    assert "LIMIT 500" in live_data.POSTGRES_RECENT_READINGS_QUERY
     assert connection.closed
 
 
@@ -178,4 +200,12 @@ def test_local_weather_sensor_context_does_not_invent_a_join():
     assert not result["sensors"].empty
     assert result["alignment"]["status"] == "missing_location_mapping"
     assert result["alignment"]["matched_rows"] == 0
+    assert result["alignment"]["valid_sensor_timestamps"] == 0
+    assert result["alignment"]["timezone_missing_sensor_timestamps"] == 30
     assert result["alignment"]["matches"].empty
+    assert result["weather"]["DATE"].min().date().isoformat() == "2024-03-25"
+    assert result["weather"]["DATE"].max().date().isoformat() == "2024-04-16"
+    assert (
+        result["sensors"]["timestamp"].min().date().isoformat()
+        == "2026-11-23"
+    )

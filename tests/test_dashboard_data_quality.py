@@ -42,6 +42,32 @@ def test_load_quality_metrics_uses_exported_summary(tmp_path):
     }
 
 
+def test_load_quality_metrics_preserves_report_provenance(tmp_path):
+    report_path = tmp_path / "quality.json"
+    provenance = {
+        "source_file": "datasets/processed/simulated_iot_data.csv",
+        "data_classification": "simulated sensor snapshot",
+        "record_count": 1,
+    }
+    report_path.write_text(
+        json.dumps(
+            {
+                "summary": {
+                    "total_readings": 1,
+                    "valid_readings": 1,
+                    "invalid_readings": 0,
+                    "duplicate_readings": 0,
+                    "validation_errors": [],
+                },
+                "provenance": provenance,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert load_quality_metrics(report_path)["provenance"] == provenance
+
+
 def test_load_quality_metrics_rejects_report_without_summary(tmp_path):
     report_path = tmp_path / "quality.json"
     report_path.write_text(json.dumps({"generated_at": "timestamp"}), encoding="utf-8")

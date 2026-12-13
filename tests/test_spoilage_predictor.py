@@ -8,7 +8,10 @@ from iot_simulator.config import (
     NORMAL_TEMPERATURE_RANGE,
     NORMAL_VIBRATION_RANGE,
 )
-from pipeline.spoilage_predictor import assess_spoilage_risk
+from pipeline.spoilage_predictor import (
+    assess_spoilage_risk,
+    summarize_spoilage_observations,
+)
 
 
 class AssessSpoilageRiskTests(unittest.TestCase):
@@ -124,6 +127,49 @@ class AssessSpoilageRiskTests(unittest.TestCase):
     def test_invalid_registered_limits_are_rejected(self):
         with self.assertRaisesRegex(ValueError, "incomplete"):
             assess_spoilage_risk(self.valid_reading, {})
+
+    def test_summarize_observations_reports_excursions_not_duration(self):
+        readings = [
+            self.valid_reading,
+            {
+                **self.valid_reading,
+                "timestamp": "2026-11-23T21:32:28.431",
+                "vibration": 0.8,
+            },
+            {"container_id": "CONTAINER-001"},
+        ]
+        limits = {
+            "min_temp_c": 2.0,
+            "max_temp_c": 8.0,
+            "max_humidity_pct": 85.0,
+            "max_vibration_g": 0.5,
+        }
+
+        summary = summarize_spoilage_observations(readings, limits)
+
+        self.assertEqual(summary["observations"], 3)
+        self.assertEqual(summary["valid_observations"], 2)
+        self.assertEqual(summary["invalid_observations"], 1)
+        self.assertEqual(summary["observations_with_excursions"], 1)
+        self.assertEqual(summary["excursion_observation_percentage"], 50.0)
+        self.assertEqual(
+            summary["excursions_by_sensor"],
+            {"temperature": 0, "humidity": 0, "vibration": 1},
+        )
+        self.assertNotIn("duration", summary)
+
+    def test_summarize_observations_has_no_percentage_without_valid_samples(self):
+        summary = summarize_spoilage_observations(
+            [{"container_id": "CONTAINER-001"}],
+            {
+                "min_temp_c": 2.0,
+                "max_temp_c": 8.0,
+                "max_humidity_pct": 85.0,
+                "max_vibration_g": 0.5,
+            },
+        )
+
+        self.assertIsNone(summary["excursion_observation_percentage"])
 
     def test_invalid_input_returns_validation_errors(self):
         result = assess_spoilage_risk({"container_id": "CONTAINER-001"})

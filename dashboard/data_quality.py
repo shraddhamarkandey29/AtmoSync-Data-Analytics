@@ -31,6 +31,12 @@ def load_quality_metrics(report_path=DEFAULT_QUALITY_REPORT):
     if generated_at is not None and not isinstance(generated_at, str):
         raise ValueError("Quality report generated_at must be a string.")
 
+    provenance = report.get("provenance")
+    if provenance is not None and not isinstance(provenance, dict):
+        raise ValueError("Quality report provenance must be an object.")
+
     metrics = build_quality_metrics(report["summary"])
     metrics["generated_at"] = generated_at
+    if provenance is not None:
+        metrics["provenance"] = provenance
     return metrics

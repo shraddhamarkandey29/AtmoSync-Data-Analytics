@@ -17,6 +17,7 @@ from pipeline.arbitrage import (
     evaluate_arbitrage_opportunities,
     synthetic_demo_market_inputs,
 )
+from pipeline.spoilage_predictor import summarize_spoilage_observations
 
 
 st.set_page_config(page_title="AtmoSync Live Analytics", layout="wide")
@@ -144,6 +145,63 @@ with operations_tab:
         else:
             st.info("No containers match the selected filter.")
 
+        recent_readings = pd.DataFrame(postgres_data["recent_readings"])
+        st.subheader("Sampled reading history")
+        st.caption(
+            "Latest up to 500 PostgreSQL observations per container from the "
+            "past 24 hours. Counts describe sampled readings only; they do "
+            "not establish continuous exposure duration or spoilage probability."
+        )
+        if recent_readings.empty:
+            st.info("No sensor observations are available in the 24-hour window.")
+        else:
+            history_rows = []
+            selected_history = recent_readings.loc[
+                recent_readings["container_id"].isin(selected_containers)
+            ]
+            for container_id, group in selected_history.groupby("container_id"):
+                first = group.iloc[0]
+                limits = {
+                    "min_temp_c": first["min_temp_c"],
+                    "max_temp_c": first["max_temp_c"],
+                    "max_humidity_pct": first["max_humidity_pct"],
+                    "max_vibration_g": first["max_vibration_g"],
+                }
+                summary = summarize_spoilage_observations(
+                    group[
+                        ["container_id", "timestamp", "temperature", "humidity", "vibration"]
+                    ].to_dict("records"),
+                    limits,
+                )
+                history_rows.append(
+                    {
+                        "Container": container_id,
+                        "Valid observations": summary["valid_observations"],
+                        "Invalid observations": summary["invalid_observations"],
+                        "Observations with excursions": summary[
+                            "observations_with_excursions"
+                        ],
+                        "Excursion observations (%)": summary[
+                            "excursion_observation_percentage"
+                        ],
+                        "Temperature excursions": summary[
+                            "excursions_by_sensor"
+                        ]["temperature"],
+                        "Humidity excursions": summary["excursions_by_sensor"][
+                            "humidity"
+                        ],
+                        "Vibration excursions": summary[
+                            "excursions_by_sensor"
+                        ]["vibration"],
+                    }
+                )
+            if history_rows:
+                st.dataframe(
+                    pd.DataFrame(history_rows),
+                    hide_index=True,
+                    width="stretch",
+                )
+
 with history_tab:
     st.subheader("Snowflake historical sensor events")
     try:
@@ -251,7 +309,51 @@ with arbitrage_tab:
         value=24.0,
         step=1.0,
     )
-    demo_quotes, demo_routes = synthetic_demo_market_inputs()
+    demo_columns = st.columns(6)
+    sample_prices = [
+        demo_columns[0].number_input(
+            "Product A buy price (demo credits)",
+            min_value=0.01,
+            value=2.50,
+            step=0.05,
+        ),
+        demo_columns[1].number_input(
+            "Product A sell price (demo credits)",
+            min_value=0.01,
+            value=2.85,
+            step=0.05,
+        ),
+        demo_columns[2].number_input(
+            "Product B buy price (demo credits)",
+            min_value=0.01,
+            value=4.10,
+            step=0.05,
+        ),
+        demo_columns[3].number_input(
+            "Product B sell price (demo credits)",
+            min_value=0.01,
+            value=4.75,
+            step=0.05,
+        ),
+    ]
+    sample_route_costs = [
+        demo_columns[4].number_input(
+            "Product A route cost (demo credits)",
+            min_value=0.0,
+            value=0.20,
+            step=0.05,
+        ),
+        demo_columns[5].number_input(
+            "Product B route cost (demo credits)",
+            min_value=0.0,
+            value=0.45,
+            step=0.05,
+        ),
+    ]
+    demo_quotes, demo_routes = synthetic_demo_market_inputs(
+        prices=sample_prices,
+        route_costs=sample_route_costs,
+    )
     opportunities = evaluate_arbitrage_opportunities(
         demo_quotes,
         demo_routes,
@@ -306,13 +408,19 @@ with context_tab:
             str(weather_start),
             "to",
             str(weather_end),
-            "| Sensor timestamp span (UTC):",
+            "| Sensor timestamp span (source timestamps):",
             str(sensor_start),
             "to",
             str(sensor_end),
         )
+        st.caption(
+            "{} sensor readings have no timezone and are excluded from "
+            "weather alignment.".format(
+                alignment["timezone_missing_sensor_timestamps"]
+            )
+        )
         st.metric(
-            "Preliminary UTC calendar-date overlap (not location-aligned)",
+            "UTC-date overlap of timezone-aware readings (not location-aligned)",
             alignment["preliminary_utc_calendar_date_overlap"],
         )
 
@@ -367,6 +475,16 @@ with quality_tab:
         else:
             if metrics.get("generated_at"):
                 st.caption("Report generated: {}".format(metrics["generated_at"]))
+            provenance = metrics.get("provenance")
+            if provenance:
+                source = provenance.get("source_file") or provenance.get("source")
+                classification = provenance.get("data_classification")
+                st.caption(
+                    "Source: {}; classification: {}".format(
+                        source or "unspecified",
+                        classification or "unspecified",
+                    )
+                )
             columns = st.columns(5)
             kpis = (
                 ("Total Readings", metrics["total_readings"]),

@@ -27,11 +27,19 @@ def quote(market, price, *, observed_at=NOW, product="DEMO-PRODUCT"):
     }
 
 
-def route(origin, destination, cost, *, currency="DEMO-CREDITS"):
+def route(
+    origin,
+    destination,
+    cost,
+    *,
+    currency="DEMO-CREDITS",
+    unit="DEMO-UNIT",
+):
     return {
         "origin": origin,
         "destination": destination,
         "currency": currency,
+        "unit": unit,
         "transport_cost_per_unit": cost,
         "source": "synthetic route fixture",
         "is_synthetic": True,
@@ -67,6 +75,38 @@ def test_opportunities_are_ranked_by_net_margin():
         "DEMO-PRODUCT-A",
     ]
     assert [row["rank"] for row in opportunities] == [1, 2]
+
+
+def test_synthetic_demo_inputs_accept_configured_prices_and_route_costs():
+    quotes, routes = synthetic_demo_market_inputs(
+        NOW,
+        prices=(5.0, 6.0, 8.0, 9.0),
+        route_costs=(0.25, 0.5),
+    )
+
+    assert [quote_row["price_per_unit"] for quote_row in quotes] == [
+        5.0,
+        6.0,
+        8.0,
+        9.0,
+    ]
+    assert [route_row["transport_cost_per_unit"] for route_row in routes] == [
+        0.25,
+        0.5,
+    ]
+    result = evaluate_arbitrage_opportunities(quotes, routes, now=NOW)
+    assert [row["estimated_net_margin_per_unit"] for row in result] == [
+        0.75,
+        0.5,
+    ]
+
+
+def test_synthetic_demo_inputs_reject_wrong_dimensions():
+    with pytest.raises(ArbitrageInputError, match="four values"):
+        synthetic_demo_market_inputs(prices=(1.0, 2.0))
+
+    with pytest.raises(ArbitrageInputError, match="two values"):
+        synthetic_demo_market_inputs(route_costs=(0.1,))
 
 
 def test_configured_thresholds_and_stale_quotes_filter_opportunities():
@@ -125,6 +165,31 @@ def test_incompatible_quote_units_or_currencies_do_not_create_opportunities(
     ) == []
 
 
+def test_route_cost_unit_must_match_normalized_quote_unit():
+    buy = quote("A", 10.0)
+    sell = quote("B", 12.0)
+    buy["unit"] = "kg"
+    sell["unit"] = "kg"
+
+    assert evaluate_arbitrage_opportunities(
+        [buy, sell],
+        [route("A", "B", 1.0, unit="tonne")],
+        now=NOW,
+    ) == []
+
+
+def test_route_cost_without_unit_is_rejected():
+    incomplete_route = route("A", "B", 0.25)
+    del incomplete_route["unit"]
+
+    with pytest.raises(ArbitrageInputError, match="unit"):
+        evaluate_arbitrage_opportunities(
+            [quote("A", 1.0), quote("B", 2.0)],
+            [incomplete_route],
+            now=NOW,
+        )
+
+
 def test_non_synthetic_inputs_are_never_claimed_to_be_verified():
     buy = quote("A", 1.0)
     sell = quote("B", 2.0)
@@ -157,3 +222,54 @@ def test_future_or_invalid_threshold_values_are_rejected():
         evaluate_arbitrage_opportunities(
             [], [], minimum_net_margin=10**1000, now=NOW
         )
+
+
+def test_latest_fresh_quote_is_selected_for_same_market():
+    older = quote(
+        "A",
+        2.0,
+        observed_at=NOW - timedelta(minutes=10),
+    )
+    newer = quote(
+        "A",
+        2.5,
+        observed_at=NOW - timedelta(minutes=5),
+    )
+
+    result = evaluate_arbitrage_opportunities(
+        [older, newer, quote("B", 3.0)],
+        [route("A", "B", 0.2)],
+        now=NOW,
+    )
+
+    assert len(result) == 1
+    assert result[0]["buy_price_per_unit"] == 2.5
+    reversed_result = evaluate_arbitrage_opportunities(
+        [newer, older, quote("B", 3.0)],
+        [route("A", "B", 0.2)],
+        now=NOW,
+    )
+    assert reversed_result == result
+
+
+def test_same_timestamp_duplicate_quotes_use_deterministic_selection():
+    first = quote("A", 2.5)
+    first["source"] = "Z-source"
+
+    second = quote("A", 2.0)
+    second["source"] = "A-source"
+
+    result = evaluate_arbitrage_opportunities(
+        [first, second, quote("B", 3.0)],
+        [route("A", "B", 0.2)],
+        now=NOW,
+    )
+
+    assert len(result) == 1
+    assert result[0]["buy_quote_source"] == "A-source"
+    reversed_result = evaluate_arbitrage_opportunities(
+        [second, first, quote("B", 3.0)],
+        [route("A", "B", 0.2)],
+        now=NOW,
+    )
+    assert reversed_result == result

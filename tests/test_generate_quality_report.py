@@ -4,6 +4,7 @@ from pipeline.data_quality import check_data_quality
 from pipeline.generate_quality_report import (
     generate_quality_report,
     generate_sensor_readings,
+    load_sensor_snapshot,
 )
 
 
@@ -63,3 +64,31 @@ def test_simulated_quality_batch_has_unique_timestamps_per_container():
 
     assert summary["total_readings"] == 30
     assert summary["duplicate_readings"] == 0
+
+
+def test_default_quality_report_uses_checked_in_sensor_snapshot(tmp_path):
+    readings = load_sensor_snapshot()
+    output_path = tmp_path / "sensor_quality_report.json"
+
+    generate_quality_report(output_path=output_path)
+
+    report = json.loads(output_path.read_text(encoding="utf-8"))
+    assert len(readings) == 30
+    assert report["summary"] == check_data_quality(readings)
+    assert report["provenance"] == {
+        "source_file": "datasets/processed/simulated_iot_data.csv",
+        "data_classification": "simulated sensor snapshot",
+        "record_count": 30,
+    }
+
+
+def test_snapshot_loader_rejects_missing_sensor_fields(tmp_path):
+    snapshot = tmp_path / "incomplete.csv"
+    snapshot.write_text("container_id,timestamp\nC-1,2026-01-01T00:00:00Z\n")
+
+    try:
+        load_sensor_snapshot(snapshot)
+    except ValueError as error:
+        assert "humidity" in str(error)
+    else:
+        raise AssertionError("Expected incomplete snapshot to be rejected")

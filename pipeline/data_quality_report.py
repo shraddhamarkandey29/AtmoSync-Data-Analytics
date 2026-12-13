@@ -9,7 +9,7 @@ class QualityReportExportError(Exception):
     """Raised when a data-quality report cannot be written."""
 
 
-def export_quality_report(report, output_path):
+def export_quality_report(report, output_path, provenance=None):
     """Write a data-quality summary and generation timestamp to a JSON file.
 
     Returns the output path. Raises ``QualityReportExportError`` if the output
@@ -19,6 +19,10 @@ def export_quality_report(report, output_path):
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "summary": report,
     }
+    if provenance is not None:
+        if not isinstance(provenance, dict):
+            raise TypeError("provenance must be a dictionary.")
+        payload["provenance"] = provenance
     contents = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
     output_path = Path(output_path)
 

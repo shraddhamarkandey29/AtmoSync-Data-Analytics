@@ -28,6 +28,23 @@ LEFT JOIN LATERAL (
 ORDER BY c.container_id
 """
 
+POSTGRES_RECENT_READINGS_QUERY = """
+SELECT c.container_id, c.min_temp_c, c.max_temp_c, c.max_humidity_pct,
+       c.max_vibration_g, r.event_time AS timestamp,
+       r.temperature_c AS temperature, r.humidity_pct AS humidity,
+       r.vibration_g AS vibration
+FROM containers AS c
+JOIN LATERAL (
+    SELECT event_time, temperature_c, humidity_pct, vibration_g
+    FROM sensor_readings
+    WHERE container_id = c.container_id
+      AND event_time >= NOW() - INTERVAL '24 hours'
+    ORDER BY event_time DESC, received_at DESC
+    LIMIT 500
+) AS r ON TRUE
+ORDER BY c.container_id, r.event_time
+"""
+
 POSTGRES_OUTBOX_QUERY = """
 SELECT COUNT(*) FILTER (WHERE delivered_at IS NOT NULL)::int AS delivered,
        COUNT(*) FILTER (WHERE delivered_at IS NULL)::int AS pending,
@@ -80,7 +97,7 @@ def _read_environment():
 
 
 def load_postgres_analytics():
-    """Read current containers, latest values, and outbox counts."""
+    """Read current containers, recent readings, and outbox counts."""
     _read_environment()
     required = ("POSTGRES_PASSWORD",)
     missing = [name for name in required if not os.environ.get(name, "").strip()]
@@ -101,11 +118,23 @@ def load_postgres_analytics():
     try:
         with connection:
             containers = connection.execute(POSTGRES_CONTAINERS_QUERY).fetchall()
+            recent_readings = connection.execute(
+                POSTGRES_RECENT_READINGS_QUERY
+            ).fetchall()
             outbox = connection.execute(POSTGRES_OUTBOX_QUERY).fetchone()
     finally:
         connection.close()
 
-    return {"containers": containers, "outbox": outbox}
+    for reading in recent_readings:
+        timestamp = reading.get("timestamp")
+        if hasattr(timestamp, "isoformat"):
+            reading["timestamp"] = timestamp.isoformat()
+
+    return {
+        "containers": containers,
+        "recent_readings": recent_readings,
+        "outbox": outbox,
+    }
 
 
 def load_snowflake_analytics():

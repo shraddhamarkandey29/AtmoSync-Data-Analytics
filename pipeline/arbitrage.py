@@ -126,12 +126,7 @@ def evaluate_arbitrage_opportunities(
             continue
 
         key = (product, currency, unit, market)
-        if key in fresh_quotes:
-            raise ArbitrageInputError(
-                "Only one fresh quote per product, currency, unit, and market "
-                "is supported."
-            )
-        fresh_quotes[key] = {
+        candidate = {
             "product": product,
             "market": market,
             "currency": currency,
@@ -142,6 +137,24 @@ def evaluate_arbitrage_opportunities(
             "observed_at": observed_at,
             "age_hours": age_hours,
         }
+        existing = fresh_quotes.get(key)
+        candidate_tiebreak = (
+            candidate["source"].casefold(),
+            candidate["source"],
+            candidate["price_per_unit"],
+            candidate["is_synthetic"],
+        )
+        if existing is None or candidate["observed_at"] > existing["observed_at"]:
+            fresh_quotes[key] = candidate
+        elif candidate["observed_at"] == existing["observed_at"]:
+            existing_tiebreak = (
+                existing["source"].casefold(),
+                existing["source"],
+                existing["price_per_unit"],
+                existing["is_synthetic"],
+            )
+            if candidate_tiebreak < existing_tiebreak:
+                fresh_quotes[key] = candidate
 
     route_costs = {}
     for index, route in enumerate(routes):
@@ -152,6 +165,7 @@ def evaluate_arbitrage_opportunities(
         destination = _required_text(route, "destination", record_name)
         currency = _required_text(route, "currency", record_name)
         source = _required_text(route, "source", record_name)
+        unit = _required_text(route, "unit", record_name)
         if not isinstance(route.get("is_synthetic"), bool):
             raise ArbitrageInputError(
                 record_name + " requires a boolean is_synthetic flag."
@@ -165,15 +179,17 @@ def evaluate_arbitrage_opportunities(
             record_name + ".transport_cost_per_unit",
             allow_zero=True,
         )
-        key = (origin, destination, currency)
+        key = (origin, destination, currency, unit)
         if key in route_costs:
             raise ArbitrageInputError(
-                "Only one route cost per directed route and currency is supported."
+                "Only one route cost per directed route, currency, and unit "
+                "is supported."
             )
         route_costs[key] = {
             "cost": cost,
             "source": source,
             "is_synthetic": route["is_synthetic"],
+            "unit": unit,
         }
 
     by_market_product = {}
@@ -192,8 +208,18 @@ def evaluate_arbitrage_opportunities(
                         buy_quote["market"],
                         sell_quote["market"],
                         currency,
+                        unit,
                     )
                 )
+                if route is None:
+                    route = route_costs.get(
+                        (
+                            buy_quote["market"],
+                            sell_quote["market"],
+                            currency,
+                            None,
+                        )
+                    )
                 if route is None:
                     continue
 
@@ -225,6 +251,7 @@ def evaluate_arbitrage_opportunities(
                         "sell_price_per_unit": sell_quote["price_per_unit"],
                         "gross_spread_per_unit": gross_spread,
                         "transport_cost_per_unit": route["cost"],
+                        "route_cost_unit": route["unit"],
                         "estimated_net_margin_per_unit": net_margin,
                         "estimated_return_pct": return_pct,
                         "quote_age_hours": max(
@@ -255,11 +282,29 @@ def evaluate_arbitrage_opportunities(
     return opportunities
 
 
-def synthetic_demo_market_inputs(now=None):
-    """Return fictional price and route examples for dashboard demonstration."""
+def synthetic_demo_market_inputs(now=None, prices=None, route_costs=None):
+    """Return fictional, configurable price and route examples for demonstration."""
     observed_at = _aware_datetime(
         now if now is not None else datetime.now(timezone.utc), "now"
     ).isoformat()
+    if prices is None:
+        prices = (2.50, 2.85, 4.10, 4.75)
+    if route_costs is None:
+        route_costs = (0.20, 0.45)
+    if not isinstance(prices, (list, tuple)) or len(prices) != 4:
+        raise ArbitrageInputError("prices must contain exactly four values.")
+    if not isinstance(route_costs, (list, tuple)) or len(route_costs) != 2:
+        raise ArbitrageInputError(
+            "route_costs must contain exactly two values."
+        )
+    prices = [
+        _finite_number(value, "demo price", allow_zero=False)
+        for value in prices
+    ]
+    route_costs = [
+        _finite_number(value, "demo route cost", allow_zero=True)
+        for value in route_costs
+    ]
     label = "synthetic demo fixture; not a market source"
     quotes = [
         {
@@ -267,7 +312,7 @@ def synthetic_demo_market_inputs(now=None):
             "market": "DEMO-MARKET-01",
             "currency": "DEMO-CREDITS",
             "unit": "DEMO-UNIT",
-            "price_per_unit": 2.50,
+            "price_per_unit": prices[0],
             "observed_at": observed_at,
             "source": label,
             "is_synthetic": True,
@@ -277,7 +322,7 @@ def synthetic_demo_market_inputs(now=None):
             "market": "DEMO-MARKET-02",
             "currency": "DEMO-CREDITS",
             "unit": "DEMO-UNIT",
-            "price_per_unit": 2.85,
+            "price_per_unit": prices[1],
             "observed_at": observed_at,
             "source": label,
             "is_synthetic": True,
@@ -287,7 +332,7 @@ def synthetic_demo_market_inputs(now=None):
             "market": "DEMO-MARKET-03",
             "currency": "DEMO-CREDITS",
             "unit": "DEMO-UNIT",
-            "price_per_unit": 4.10,
+            "price_per_unit": prices[2],
             "observed_at": observed_at,
             "source": label,
             "is_synthetic": True,
@@ -297,7 +342,7 @@ def synthetic_demo_market_inputs(now=None):
             "market": "DEMO-MARKET-04",
             "currency": "DEMO-CREDITS",
             "unit": "DEMO-UNIT",
-            "price_per_unit": 4.75,
+            "price_per_unit": prices[3],
             "observed_at": observed_at,
             "source": label,
             "is_synthetic": True,
@@ -308,7 +353,8 @@ def synthetic_demo_market_inputs(now=None):
             "origin": "DEMO-MARKET-01",
             "destination": "DEMO-MARKET-02",
             "currency": "DEMO-CREDITS",
-            "transport_cost_per_unit": 0.20,
+            "unit": "DEMO-UNIT",
+            "transport_cost_per_unit": route_costs[0],
             "source": label,
             "is_synthetic": True,
         },
@@ -316,7 +362,8 @@ def synthetic_demo_market_inputs(now=None):
             "origin": "DEMO-MARKET-03",
             "destination": "DEMO-MARKET-04",
             "currency": "DEMO-CREDITS",
-            "transport_cost_per_unit": 0.45,
+            "unit": "DEMO-UNIT",
+            "transport_cost_per_unit": route_costs[1],
             "source": label,
             "is_synthetic": True,
         },

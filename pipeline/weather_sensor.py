@@ -1,9 +1,20 @@
 """Location- and local-date-aware alignment of weather and sensor snapshots."""
 
-from datetime import timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import pandas as pd
+
+
+def _parse_aware_utc_timestamp(value):
+    try:
+        timestamp = pd.Timestamp(value)
+    except (TypeError, ValueError, OverflowError):
+        return pd.NaT, False
+    if pd.isna(timestamp):
+        return pd.NaT, False
+    if timestamp.tzinfo is None or timestamp.utcoffset() is None:
+        return pd.NaT, True
+    return timestamp.tz_convert("UTC"), False
 
 
 def align_weather_sensor_observations(
@@ -13,8 +24,9 @@ def align_weather_sensor_observations(
 ):
     """Align observations only when an explicit container-to-city map exists.
 
-    Sensor timestamps are converted from UTC to the weather location's
-    timezone before calendar-date matching. The function never guesses a
+    Timezone-aware sensor timestamps are converted from UTC to the weather
+    location's timezone before calendar-date matching. Naive sensor timestamps
+    are excluded rather than assumed to be UTC. The function never guesses a
     location from a container ID, origin, or destination.
     """
     if not isinstance(weather, pd.DataFrame) or not isinstance(
@@ -57,8 +69,15 @@ def align_weather_sensor_observations(
     )
 
     sensor_rows = sensors.copy()
-    sensor_rows["_timestamp_utc"] = pd.to_datetime(
-        sensor_rows["timestamp"], errors="coerce", utc=True
+    parsed_timestamps = [
+        _parse_aware_utc_timestamp(value)
+        for value in sensor_rows["timestamp"]
+    ]
+    sensor_rows["_timestamp_utc"] = [
+        timestamp for timestamp, _ in parsed_timestamps
+    ]
+    timezone_missing_count = sum(
+        timezone_missing for _, timezone_missing in parsed_timestamps
     )
     valid_sensor_rows = sensor_rows.dropna(
         subset=["container_id", "_timestamp_utc"]
@@ -75,6 +94,10 @@ def align_weather_sensor_observations(
         "weather_rows": len(weather),
         "sensor_rows": len(sensors),
         "valid_sensor_timestamps": len(valid_sensor_rows),
+        "timezone_missing_sensor_timestamps": timezone_missing_count,
+        "invalid_sensor_timestamps": (
+            len(sensors) - len(valid_sensor_rows) - timezone_missing_count
+        ),
         "mapped_sensor_rows": 0,
         "location_matches": 0,
         "matched_rows": 0,
@@ -95,6 +118,9 @@ def align_weather_sensor_observations(
         for container, city in container_to_city.items()
     ):
         raise ValueError("Location mappings must use non-empty string IDs and cities.")
+    if valid_sensor_rows.empty:
+        result["status"] = "no_timezone_aware_sensor_timestamps"
+        return result
 
     valid_sensor_rows["_weather_city"] = valid_sensor_rows["container_id"].map(
         container_to_city
@@ -125,9 +151,7 @@ def align_weather_sensor_observations(
                 "Weather timezone for mapped city {!r} is unavailable.".format(city)
             ) from error
         local_dates.append(
-            timestamp.astimezone(timezone.utc)
-            .astimezone(local_timezone)
-            .date()
+            timestamp.astimezone(local_timezone).date()
         )
     mapped["_weather_local_date"] = local_dates
 
