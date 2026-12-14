@@ -1,0 +1,12 @@
+services:
+  superset-db:
+    env_file: !override
+      - .env.visualization
+
+  superset-init:
+    env_file: !override
+      - .env.visualization
+
+  superset:
+    env_file: !override
+      - .env.visualization

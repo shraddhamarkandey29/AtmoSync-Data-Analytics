@@ -41,19 +41,22 @@ def check_identifier(value: str, label: str) -> str:
     return value
 
 
-required = {"username", "password", "host", "port", "database"}
-missing = required.difference(payload)
-if missing:
+backend_fields = {"username", "password", "host", "port", "database"}
+provided_backend_fields = backend_fields.intersection(payload)
+if provided_backend_fields and provided_backend_fields != backend_fields:
+    missing = backend_fields.difference(payload)
     raise SystemExit(f"Missing business database fields: {', '.join(sorted(missing))}")
 
-backend_uri = URL.create(
-    "postgresql+psycopg2",
-    username=payload["username"],
-    password=payload["password"],
-    host=payload["host"],
-    port=int(payload["port"]),
-    database=payload["database"],
-).render_as_string(hide_password=False)
+backend_uri = None
+if provided_backend_fields:
+    backend_uri = URL.create(
+        "postgresql+psycopg2",
+        username=payload["username"],
+        password=payload["password"],
+        host=payload["host"],
+        port=int(payload["port"]),
+        database=payload["database"],
+    ).render_as_string(hide_password=False)
 
 snowflake_payload = payload.get("snowflake")
 if snowflake_payload:
@@ -138,17 +141,33 @@ with app.app_context():
             if is_new or refresh_existing:
                 dataset.fetch_metadata()
 
-        return {
+        result = {
             "database": name,
             "datasets": tables,
             "access_check": "passed",
             "verified_objects": verified_objects,
         }
+        if name == "AtmoSync Snowflake":
+            result["columns"] = {
+                table: [
+                    {"name": column.column_name, "type": column.type}
+                    for column in db.session.query(SqlaTable)
+                    .filter_by(database_id=database.id, schema=schema, table_name=table)
+                    .one()
+                    .columns
+                ]
+                for table in tables
+            }
+        return result
 
-    result = register_database(
-        "AtmoSync IoT Marts", backend_uri, "public", MARTS
-    )
-    sources = [result]
+    sources = []
+
+    if backend_uri:
+        sources.append(
+            register_database(
+                "AtmoSync IoT Marts", backend_uri, "public", MARTS
+            )
+        )
 
     if snowflake_payload:
         sources.append(
@@ -159,6 +178,9 @@ with app.app_context():
                 SNOWFLAKE_VIEWS,
             )
         )
+
+    if not sources:
+        raise SystemExit("Provide business database fields or a Snowflake connection")
 
     db.session.commit()
     print(json.dumps({"sources": sources}, sort_keys=True))

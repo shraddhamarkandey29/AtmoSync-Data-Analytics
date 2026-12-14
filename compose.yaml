@@ -188,6 +188,8 @@ services:
       - superset-home:/app/superset_home
       - ./scripts/superset_register.py:/app/atmosync/superset_register.py:ro
       - ./scripts/create_superset_dashboards.py:/app/atmosync/create_superset_dashboards.py:ro
+      - ./scripts/create_snowflake_dashboard.py:/app/atmosync/create_snowflake_dashboard.py:ro
+      - ./scripts/profile_snowflake_views.py:/app/atmosync/profile_snowflake_views.py:ro
     depends_on:
       superset-init:
         condition: service_completed_successfully

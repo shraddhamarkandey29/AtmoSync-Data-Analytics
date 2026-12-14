@@ -74,7 +74,7 @@ SQLLAB_CTAS_NO_LIMIT = False
 
 # AtmoSync product identity for the Superset navigation, browser title, and
 # browser tab. Superset 6 renders the logo through theme tokens.
-APP_NAME = "AtmoSync Analytics"
+APP_NAME = "AtmoSync"
 APP_ICON = "/static/assets/images/atmosync-logo.svg"
 LOGO_TARGET_PATH = "/superset/welcome/"
 LOGO_TOOLTIP = APP_NAME

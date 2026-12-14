@@ -24,7 +24,7 @@ Set a separate value for each password, the API key, and `SUPERSET_SECRET_KEY`. 
 
 The script validates Compose, builds missing images, waits for the database, Kafka, API, Superset, and workers to report healthy, applies repeatable view migrations, grants a read-only marts role, registers datasets, and creates or updates the five dashboards. After changing Dockerfiles, run `.\scripts\deploy.ps1 -Rebuild`. It never prints connection passwords.
 
-Superset uses the AtmoSync Analytics name, custom light and dark logos, and a matching browser icon and theme palette.
+Superset uses the AtmoSync name, custom light and dark logos, and a matching browser icon and theme palette.
 
 Open the services at:
 
@@ -50,6 +50,26 @@ Set `SNOWFLAKE_ACCOUNT`, `SNOWFLAKE_USERNAME`, `SNOWFLAKE_PASSWORD`, `SNOWFLAKE_
 Registration runs a read-only `SELECT 1 ... LIMIT 1` against every listed view before saving the Snowflake connection. A successful result includes `access_check: passed` and the view names checked; any denied view fails deployment with the connection error.
 
 The dashboard builder uses the operational marts so that the five dashboards work without relying on Snowflake data refresh timing. Snowflake views are separately available as registered datasets.
+
+### Start only the Snowflake visualization stack
+
+For visualization work that does not need the Kafka, API, worker, or PostgreSQL marts, set the Superset and Snowflake values in the ignored local `.env.visualization` file and run:
+
+```powershell
+Copy-Item .env.example .env.visualization
+.\scripts\deploy-visualization.ps1
+```
+
+The first run creates the file and stops with a prompt to replace its `REPLACE_...` values. Fill in the Superset settings and Snowflake credentials, then run the command again.
+
+This starts Superset, its metadata database and cache in a separate Compose project, then registers the five Snowflake views as read-only datasets and creates the eight-chart `Shipment & Climate Overview` dashboard. The layout uses seven chart types and smaller row limits to reduce parallel queries. For dashboard-only changes after the first setup, use `-SkipRegistration`; it updates the charts in the running Superset service without restarting containers or reconnecting to Snowflake. The existing full-stack Superset metadata volume remains untouched. [Open the dashboard](http://localhost:8091/superset/dashboard/shipment-climate-overview/). The account setting accepts the account identifier from the Snowflake hostname (without `https://` or `.snowflakecomputing.com`). Registration checks access to every view before saving the connection. Use `-Profile` to rerun the aggregate data profile or `-Rebuild` after changing the Superset image or its pinned drivers.
+
+
+These views are pre-aggregated and contain no event timestamps, container IDs, market prices, or recommended destinations. The dashboard therefore presents shipment, risk, weather, and cargo-zone summaries; it does not represent a real-time spoilage or arbitrage monitor.
+
+The dashboard does not auto-refresh. Superset's data-query cache is set to 300 seconds, so a manual refresh can still show cached results for up to five minutes, in addition to any delay in the Snowflake views themselves.
+
+The full `.\scripts\deploy.ps1` flow remains available when the Kafka and PostgreSQL services are also needed.
 
 The admin password is created only when the metadata database has no configured admin user. To change it later, use Superset's user management page or its `superset fab reset-password` command; editing `.env` alone does not rewrite an existing user's password.
 
