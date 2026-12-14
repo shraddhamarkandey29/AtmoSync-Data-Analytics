@@ -116,14 +116,42 @@ successfully.
 **Status:** Stopped at user request
 
 - The LAN bind was briefly applied; the user then asked to stop and not expose
-  the dashboard. The LAN binding is being reverted, and the README instructions
-  for LAN access are being removed.
+  the dashboard. The LAN binding was reverted, and the README instructions for
+  LAN access were removed.
 - The Compose port is restored to localhost; no shareable network endpoint is
   being provided.
 
 **Completion evidence:** Superset health returned HTTP 200 at `127.0.0.1:8091`;
 the host's Wi-Fi address refused TCP connections on port 8091. Docker reports
 the service published on `127.0.0.1:8091` only.
+
+## Task 7 — Prepare a secure public deployment package
+
+**Status:** Complete — deployment package prepared; public host not provisioned
+
+- Analysis confirmed the dashboard can be rebuilt on a fresh host from the five
+  Snowflake views; the current local metadata volume is not part of the
+  repository and should not be copied to a public server.
+- The planned public topology uses a single Linux host, Caddy HTTPS, Superset
+  login, private metadata/cache services, and the existing Snowflake read-only
+  registration path.
+- Local Superset remains loopback-bound. No public host, DNS record, or cloud
+  resource has been provisioned.
+- Added a public Compose overlay, Caddy HTTPS reverse proxy, private environment
+  template, deployment validator/script, and a Linux VM runbook. `.env.public`
+  remains ignored and absent from this checkout.
+- The runbook creates a signed-in HTTPS team experience. It does not grant the
+  anonymous Public role access and accurately describes the Snowflake data as
+  aggregate summaries rather than live telemetry or arbitrage signals.
+
+**Verification:** Six environment-validator tests and Python compilation pass.
+The Compose merge and ports were checked with a temporary fake environment:
+Superset is bound to `127.0.0.1`, Caddy publishes TCP 80/443 and UDP 443, and
+the metadata database and Redis publish no host ports. Bash syntax and Caddyfile
+syntax were validated in isolated tool containers. A further image-based
+Superset runtime-config check could not run because Docker Desktop denied local
+Docker API access during this pass. The public `up` command was not run; TLS,
+DNS, and viewer sign-in require a real host and domain.
 
 ## Git handoff
 

@@ -1,6 +1,8 @@
 """AtmoSync's shared Superset web, worker, and scheduler configuration."""
 
 import os
+import re
+from datetime import timedelta
 
 from flask_caching.backends.filesystemcache import FileSystemCache
 from sqlalchemy.engine import URL
@@ -24,6 +26,15 @@ SQLALCHEMY_DATABASE_URI = URL.create(
 ).render_as_string(hide_password=False)
 
 SUPERSET_REDIS_URL = os.getenv("SUPERSET_REDIS_URL", "redis://superset-redis:6379")
+SUPERSET_DOMAIN = os.getenv("SUPERSET_DOMAIN", "").strip()
+PUBLIC_DEPLOYMENT = bool(SUPERSET_DOMAIN)
+
+if PUBLIC_DEPLOYMENT and not re.fullmatch(
+    r"(?=.{1,253}\Z)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+"
+    r"[A-Za-z]{2,63}\Z",
+    SUPERSET_DOMAIN,
+):
+    raise RuntimeError("SUPERSET_DOMAIN must be a fully qualified DNS name")
 
 
 def redis_url(db: int) -> str:
@@ -68,9 +79,30 @@ CELERY_CONFIG = CeleryConfig
 RESULTS_BACKEND = FileSystemCache("/app/superset_home/sqllab")
 RATELIMIT_STORAGE_URI = redis_url(5)
 WEBDRIVER_BASEURL = "http://superset:8090/"
-WEBDRIVER_BASEURL_USER_FRIENDLY = f"http://localhost:{os.getenv('SUPERSET_PORT', '8091')}/"
+WEBDRIVER_BASEURL_USER_FRIENDLY = (
+    f"https://{SUPERSET_DOMAIN}/"
+    if PUBLIC_DEPLOYMENT
+    else f"http://localhost:{os.getenv('SUPERSET_PORT', '8091')}/"
+)
 ALERT_REPORTS_NOTIFICATION_DRY_RUN = True
 SQLLAB_CTAS_NO_LIMIT = False
+DEBUG = False
+TALISMAN_ENABLED = True
+SESSION_COOKIE_HTTPONLY = True
+SESSION_COOKIE_SAMESITE = "Lax"
+
+if PUBLIC_DEPLOYMENT:
+    ENABLE_PROXY_FIX = True
+    SESSION_COOKIE_SECURE = True
+    PERMANENT_SESSION_LIFETIME = timedelta(hours=8)
+    SESSION_SERVER_SIDE = True
+    SESSION_TYPE = "redis"
+    from redis import Redis
+
+    SESSION_REDIS = Redis.from_url(redis_url(6))
+else:
+    ENABLE_PROXY_FIX = False
+    SESSION_COOKIE_SECURE = False
 
 # AtmoSync product identity for the Superset navigation, browser title, and
 # browser tab. Superset 6 renders the logo through theme tokens.

@@ -1,6 +1,6 @@
 # AtmoSync data and visualization stack
 
-This branch contains the IoT API and event processor, PostgreSQL marts, Kafka and Redis services, and a pinned Apache Superset deployment. Superset builds five reusable dashboards with ten distinct chart forms from the live marts: KPI cards, donut, time series, horizontal bar, heatmap, scatter, treemap, waterfall, Sankey, and detail tables.
+This branch contains the IoT API and event processor, PostgreSQL marts, Kafka and Redis services, and a pinned Apache Superset deployment. The full PostgreSQL marts path can build five reusable dashboards; the dedicated Snowflake visualization stack builds one `Shipment & Climate Overview` dashboard with eight chart panels.
 
 ## Start on Windows
 
@@ -71,6 +71,10 @@ The dashboard does not auto-refresh. Superset's data-query cache is set to 300 s
 
 The full `.\scripts\deploy.ps1` flow remains available when the Kafka and PostgreSQL services are also needed.
 
+### Public team deployment
+
+For a single Linux cloud VM with HTTPS and Superset login required, follow [the public deployment runbook](deployment/public/DEPLOY.md). It uses Caddy for automatic TLS, keeps Superset itself bound to loopback, and starts only the visualization services. It does not enable anonymous Public-role access or create any cloud resources from this repository.
+
 The admin password is created only when the metadata database has no configured admin user. To change it later, use Superset's user management page or its `superset fab reset-password` command; editing `.env` alone does not rewrite an existing user's password.
 
 ## Data and dashboards
@@ -97,4 +101,4 @@ docker compose down
 
 `docker compose down` keeps volumes. Back up both `backend-postgres-data` and `superset-db-data` before upgrades or migrations. Removing volumes deletes business records and Superset metadata, including users, datasets, charts, and dashboards.
 
-This Compose deployment is suited to a local or controlled single-host environment. Public production use still needs a TLS reverse proxy, managed secret storage, backups, and monitoring; do not expose the development services directly to the internet.
+The base Compose deployment is intended for local or controlled single-host use. The public runbook adds HTTPS and authenticated team access but remains a single-host demo deployment; for production workloads, use managed metadata storage, managed secrets, identity-provider sign-in, backups, monitoring, and a WAF. Do not expose the Superset application port or database ports directly to the internet.
