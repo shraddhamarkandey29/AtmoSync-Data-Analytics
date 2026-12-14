@@ -142,8 +142,8 @@ if ($LASTEXITCODE -ne 0) {
     throw "Superset database and dataset registration failed."
 }
 
-Invoke-Compose exec -T superset python /app/atmosync/create_superset_dashboards.py
-Write-Host "AtmoSync backend and five Superset dashboards are ready."
+Invoke-Compose exec -T superset python /app/atmosync/create_atmosync_dashboard.py
+Write-Host "AtmoSync backend and single Superset dashboard are ready."
 Write-Host "Superset: http://localhost:$($settings['SUPERSET_PORT'])"
 Write-Host "API docs: http://localhost:$($settings['API_PORT'])/api/docs"
 Write-Host "Operations dashboard: http://localhost:$($settings['API_PORT'])/dashboard"

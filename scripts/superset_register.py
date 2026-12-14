@@ -32,6 +32,10 @@ SNOWFLAKE_VIEWS = [
     "SHIPMENT_RISK_SUMMARY",
     "SHIPMENT_ZONE_SUMMARY",
 ]
+SNOWFLAKE_OPTIONAL_TABLES = [
+    "KAGGLE_CITY_WEATHER_DAILY",
+    "KAGGLE_AVOCADO_PRICES",
+]
 IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_$]*$")
 
 
@@ -96,8 +100,13 @@ with app.app_context():
     from superset.models.core import Database
 
     def register_database(
-        name: str, uri: str, schema: str, tables: list[str]
-    ) -> dict[str, list[str]]:
+        name: str,
+        uri: str,
+        schema: str,
+        tables: list[str],
+        optional_tables: list[str] | None = None,
+    ) -> dict[str, object]:
+        optional_tables = optional_tables or []
         database = (
             db.session.query(Database)
             .filter_by(database_name=name)
@@ -118,12 +127,19 @@ with app.app_context():
         with database.get_sqla_engine(schema=schema, nullpool=True) as engine:
             with engine.connect() as conn:
                 verified_objects = []
-                for table in tables:
-                    conn.execute(text(f'SELECT 1 FROM "{schema}"."{table}" LIMIT 1'))
+                unavailable_optional = []
+                for table in [*tables, *optional_tables]:
+                    try:
+                        conn.execute(text(f'SELECT 1 FROM "{schema}"."{table}" LIMIT 1'))
+                    except Exception:
+                        if table in optional_tables:
+                            unavailable_optional.append(table)
+                            continue
+                        raise
                     verified_objects.append(table)
 
         refresh_existing = name == "AtmoSync IoT Marts"
-        for table in tables:
+        for table in verified_objects:
             dataset = (
                 db.session.query(SqlaTable)
                 .filter_by(database_id=database.id, schema=schema, table_name=table)
@@ -143,10 +159,11 @@ with app.app_context():
 
         result = {
             "database": name,
-            "datasets": tables,
+            "datasets": verified_objects,
             "access_check": "passed",
-            "verified_objects": verified_objects,
         }
+        if unavailable_optional:
+            result["unavailable_optional_objects"] = unavailable_optional
         if name == "AtmoSync Snowflake":
             result["columns"] = {
                 table: [
@@ -176,6 +193,7 @@ with app.app_context():
                 snowflake_uri,
                 snowflake_payload["schema"],
                 SNOWFLAKE_VIEWS,
+                SNOWFLAKE_OPTIONAL_TABLES,
             )
         )
 

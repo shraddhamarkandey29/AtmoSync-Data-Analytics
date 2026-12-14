@@ -3,6 +3,8 @@ deployment/superset/.env
 .env
 .env.*
 !.env.example
+deployment/data/snowflake-loader.env
+data/kaggle_staging/
 
 # Python build/runtime artifacts
 __pycache__/

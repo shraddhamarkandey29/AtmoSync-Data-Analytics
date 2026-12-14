@@ -1,6 +1,6 @@
 # AtmoSync data and visualization stack
 
-This branch contains the IoT API and event processor, PostgreSQL marts, Kafka and Redis services, and a pinned Apache Superset deployment. The full PostgreSQL marts path can build five reusable dashboards; the dedicated Snowflake visualization stack builds one `Shipment & Climate Overview` dashboard with eight chart panels.
+This branch contains the IoT API and event processor, PostgreSQL marts, Kafka and Redis services, and a pinned Apache Superset deployment. Both deployment paths build one AtmoSync command-center dashboard with five sections; PostgreSQL marts provide container and finance detail, while Snowflake provides the supplied summaries and optional Kaggle context tables.
 
 ## Start on Windows
 
@@ -49,7 +49,7 @@ Set `SNOWFLAKE_ACCOUNT`, `SNOWFLAKE_USERNAME`, `SNOWFLAKE_PASSWORD`, `SNOWFLAKE_
 
 Registration runs a read-only `SELECT 1 ... LIMIT 1` against every listed view before saving the Snowflake connection. A successful result includes `access_check: passed` and the view names checked; any denied view fails deployment with the connection error.
 
-The dashboard builder uses the operational marts so that the five dashboards work without relying on Snowflake data refresh timing. Snowflake views are separately available as registered datasets.
+The dashboard builder combines both read-only sources in one dashboard when the operational marts are registered. The Snowflake views remain separately available as datasets.
 
 ### Start only the Snowflake visualization stack
 
@@ -62,12 +62,12 @@ Copy-Item .env.example .env.visualization
 
 The first run creates the file and stops with a prompt to replace its `REPLACE_...` values. Fill in the Superset settings and Snowflake credentials, then run the command again.
 
-This starts Superset, its metadata database and cache in a separate Compose project, then registers the five Snowflake views as read-only datasets and creates the eight-chart `Shipment & Climate Overview` dashboard. The layout uses seven chart types and smaller row limits to reduce parallel queries. For dashboard-only changes after the first setup, use `-SkipRegistration`; it updates the charts in the running Superset service without restarting containers or reconnecting to Snowflake. The existing full-stack Superset metadata volume remains untouched. [Open the dashboard](http://localhost:8091/superset/dashboard/shipment-climate-overview/). The account setting accepts the account identifier from the Snowflake hostname (without `https://` or `.snowflakecomputing.com`). Registration checks access to every view before saving the connection. Use `-Profile` to rerun the aggregate data profile or `-Rebuild` after changing the Superset image or its pinned drivers.
+This starts Superset, its metadata database and cache in a separate Compose project, registers the five Snowflake views as read-only datasets, and creates the one `AtmoSync | Climate & Supply Chain Command Center` dashboard. The dashboard is organized into five tabs so only the selected module needs to load. It uses KPI cards, time series, bars, a bubble chart, a donut, a heatmap, and detail tables; currency and waterfall charts appear when matched finance records are available. Query results are cached for 60 seconds. For dashboard-only changes after the first setup, use `-SkipRegistration`; it updates charts without reconnecting to Snowflake. To include an already-running PostgreSQL marts service, use `-OperationalMarts`; the script reads the ignored `.env` reader profile and connects through the loopback-published PostgreSQL port. The existing full-stack Superset metadata volume remains untouched. [Open the dashboard](http://localhost:8091/superset/dashboard/shipment-climate-overview/). The account setting accepts the account identifier from the Snowflake hostname (without `https://` or `.snowflakecomputing.com`). Registration checks access before saving the connection. Use `-Profile` to rerun the aggregate data profile or `-Rebuild` after changing the Superset image or its pinned drivers.
 
 
-These views are pre-aggregated and contain no event timestamps, container IDs, market prices, or recommended destinations. The dashboard therefore presents shipment, risk, weather, and cargo-zone summaries; it does not represent a real-time spoilage or arbitrage monitor.
+If the optional PostgreSQL marts are not registered, the dashboard marks fleet, container, finance, and operations panels as unavailable and falls back to the aggregate Snowflake summaries. The two Kaggle tables appear after the separate writer profile loads them. Kaggle weather is historical ambient context and avocado price is USD per avocado; neither is container telemetry or per-kilogram shipment finance. The project has no validated time-to-spoilage model, alternate-route distance calculation, or persisted Kafka lag history, so these are identified as unavailable instead of estimated in the dashboard.
 
-The dashboard does not auto-refresh. Superset's data-query cache is set to 300 seconds, so a manual refresh can still show cached results for up to five minutes, in addition to any delay in the Snowflake views themselves.
+The dashboard does not auto-refresh. Superset's data-query cache is set to 60 seconds, so manual refresh can still show cached results for up to one minute, in addition to any delay in the source views.
 
 The full `.\scripts\deploy.ps1` flow remains available when the Kafka and PostgreSQL services are also needed.
 
@@ -83,7 +83,7 @@ The service path is:
 
 `sensor client → FastAPI → Kafka → processor → PostgreSQL marts → Superset`
 
-Dashboard build is idempotent: it updates objects by stable names and slugs. The financial views partition values by currency. Risk is a configured threshold heuristic, not a trained prediction model; expected loss and arbitrage are estimates from supplied prices and contract details.
+Dashboard build is idempotent: it updates one dashboard by a stable slug and removes the five dashboards created by the older builder. Financial charts partition values by currency. Risk is a configured threshold heuristic, not a trained prediction model; expected loss and arbitrage are estimates from supplied prices and contract details.
 
 The simulator is explicit and writes demo records only when run:
 

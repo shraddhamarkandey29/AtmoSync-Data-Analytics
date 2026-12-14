@@ -153,6 +153,143 @@ Superset runtime-config check could not run because Docker Desktop denied local
 Docker API access during this pass. The public `up` command was not run; TLS,
 DNS, and viewer sign-in require a real host and domain.
 
+## Task 8 — Audit requested dashboard metrics and source coverage
+
+**Status:** Complete
+
+- The five current Snowflake views contain only pre-aggregated weather and
+  shipment summaries: no container IDs, event timestamps, sensor history,
+  vibration, market prices, route alternatives, or Kafka processing records.
+- The repository has a separate Kafka/PostgreSQL simulator and marts with
+  container health, readings, risk assessments, market prices, and net
+  opportunity. The current Snowflake-only Superset instance has no connection
+  to those marts, and those pipeline services are not currently running.
+- The existing risk model is a configured-threshold heuristic; it is not a
+  spoilage-life model. The finance mart calculates a currency-aware net
+  opportunity from contract price, market price, risk score, and logistics
+  cost. It does not model alternate-route distance or guarantee a reroute.
+
+**Outcome:** The requested metrics have been mapped to their actual source
+fields and gaps are documented in `deployment/data/DASHBOARD_DATA_MAP.md`.
+
+## Task 9 — Prepare and profile public Kaggle context data
+
+**Status:** Complete
+
+- Prepared Kaggle's historical hourly weather dataset v2 as 67,602 daily city
+  rows for 36 cities (2012-10-01 to 2017-11-30). The source temperatures were
+  in Kelvin and are converted to Celsius. Humidity has 19 null city-days and
+  pressure has 51; there are no duplicate city/date rows.
+- Prepared Kaggle's avocado prices dataset v1 as 18,249 weekly regional rows
+  (2015-01-04 to 2018-03-25), across 54 regions and conventional/organic types.
+  The source price is USD per avocado, with no duplicate date/region/type keys
+  and no missing or negative prices.
+- Raw archives and staged CSVs remain in the ignored `data/kaggle_staging/`
+  directory. Dataset source, version, license, units, and limits are documented
+  in `deployment/data/KAGGLE_PROVENANCE.md`.
+- Added a reproducible downloader/normalizer and a Snowflake loader that refuses
+  to append to non-loader-owned rows. The loader targets only two new Kaggle
+  tables and grants SELECT to the existing Superset role after loading.
+
+**Verification:** Nine unit tests and Python compilation pass. Kaggle source
+schemas, versions, and licenses were inspected before transformation.
+
+## Task 10 — Load Kaggle tables into Snowflake
+
+**Status:** Prepared; waiting for the separate Snowflake writer profile
+
+- The connected `ATMOSYNC_SUPERSET_READONLY` role has USAGE on the database,
+  schema, and warehouse and SELECT on the five existing views. It has no
+  CREATE TABLE grant, so the two new tables cannot be created with the current
+  profile.
+- The user will provide a separate write-enabled profile at the ignored path
+  `deployment/data/snowflake-loader.env`. Superset remains on the read-only
+  role. The file is not present yet; no Snowflake write has been attempted.
+- Both Kaggle sources are downloaded, profiled, normalized, and staged under
+  ignored `data/kaggle_staging/`. The idempotent loader targets only the two
+  new tables and grants SELECT to the existing read-only role.
+
+## Task 11 — Build and connect the single Superset dashboard
+
+**Status:** Complete for available sources; Kaggle charts pending Task 10
+
+- Built one published dashboard at
+  `/superset/dashboard/shipment-climate-overview/` with five section tabs and
+  21 chart definitions. It uses KPIs, line trends, bars, a bubble chart, a
+  temperature heatmap, a donut, and tables. The layout is driven by
+  `scripts/create_atmosync_dashboard.py`.
+- Registered the seven read-only PostgreSQL marts in the isolated Superset
+  instance alongside the five Snowflake views. Both access checks passed.
+- The local Snowflake Superset service, PostgreSQL, Kafka, Redis, API, and worker
+  are running on private Docker networking; only Superset, API, and PostgreSQL
+  are published on loopback. No public bind was enabled.
+- The current PostgreSQL mart contains one simulated container and six readings,
+  with the latest reading dated 2026-12-04 UTC; the dashboard freshness field
+  classifies it as stale. No financial arbitrage rows currently exist. No demo
+  events were generated during this task.
+- Rebuilt Superset with a 60-second data cache. The dashboard remains manual
+  refresh to avoid repeated queries.
+
+**Verification:** The live Superset metadata contains exactly one dashboard,
+five ordered tabs, and 21 charts. The builder ran successfully in the Superset
+container, and the saved KPI query returns active 1, healthy 0.0%, high-risk 1,
+critical 1, and open alerts 4. The latest sensor record is stale, so that
+single high-risk reading should be treated as stale operational risk. Browser
+review of the earlier layout found long waits and 60-second timeouts across
+several panels. The dashboard was changed to section tabs to limit initial chart
+loads, but a visual review of the new layout remains open because Chrome moved
+to an unrelated user-selected YouTube tab during verification. The current
+sensor and finance marts also have sparse/stale data.
+
+## Task 12 — Reduce dashboard load fan-out
+
+**Status:** Implemented and visually verified
+
+- Reorganized the five requested sections as tabs inside the existing single
+  dashboard. All 21 chart definitions remain attached to the same published
+  dashboard. The active tab is the Executive Overview.
+- This layout is intended to prevent hidden sections from issuing their chart
+  queries during the initial page load. The persisted layout was checked for
+  one tab set, five ordered section tabs, and 21 chart nodes.
+- The dashboard builder completed in the running Superset container. Python
+  compilation, all 9 unit tests, both PowerShell parser checks, and
+  `git diff --check` passed after the layout change.
+- Superset metadata confirms one published dashboard with ordered tabs and
+  chart counts by tab of 6, 6, 4, 1, and 4. The saved executive KPI query
+  returns active 1, healthy 0.0%, high-risk 1, critical 1, and open alerts 4.
+- A browser hard refresh was needed to show the rebuilt layout after the
+  builder updated Superset metadata. The Executive Overview KPIs rendered, the
+  health table returned six readings, and the city summary charts rendered.
+
+## Task 13 — Make sparse and empty sections readable
+
+**Status:** Complete for currently available data
+
+- Changed the fleet-risk, container temperature, humidity, vibration, and
+  persisted-event daily series to time-series bars. The live sensor sample has
+  six readings on one observed date, so a daily line chart had no visible
+  segment. Each chart description now states the one-day sample limitation.
+- Added two fallback charts to Arbitrage when there are no priced opportunity
+  rows: Snowflake shipment completeness and source risk-band counts. Both are
+  labeled as shipment context and explicitly not financial gain.
+- Suppressed the empty matched-opportunity table until priced rows exist, so
+  the Arbitrage tab no longer has a blank chart below its populated context
+  charts. The section note states that no priced opportunities are available.
+- Kaggle context tables remain absent in Snowflake; both sources show as
+  unloaded in the latest builder run. The write-enabled Snowflake profile
+  described in Task 10 has not been provided, so no write was attempted.
+- The Snowflake views contain 21 city-weather, 8 country-weather, 1 shipment
+  overview, 4 risk-summary, and 1 zone-summary rows. The operational marts
+  contain six sensor readings and one latest-container row; the financial
+  opportunity mart is empty. The first Snowflake connection took about half a
+  minute to warm; the context charts rendered after it completed.
+- Final Superset metadata confirms one published dashboard with five ordered
+  tabs and 22 charts (6, 6, 4, 2, and 4 by tab). The five sparse daily series
+  use time-series bars. Browser review confirmed the Executive KPIs, one-day
+  sensor bars, health details, and populated Arbitrage context charts.
+- `python -m unittest discover -s tests` passed all 9 tests; Python compilation
+  and `git diff --check` passed after the final rebuild.
+
 ## Git handoff
 
 No commit or push will be made without the user's approval.

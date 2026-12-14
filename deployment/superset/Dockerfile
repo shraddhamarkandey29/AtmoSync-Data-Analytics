@@ -15,6 +15,7 @@ COPY --chown=superset docker/docker-init.sh /app/atmosync/docker-init.sh
 COPY --chown=superset docker/docker-bootstrap.sh /app/atmosync/docker-bootstrap.sh
 COPY --chown=superset scripts/superset_register.py /app/atmosync/superset_register.py
 COPY --chown=superset scripts/create_superset_dashboards.py /app/atmosync/create_superset_dashboards.py
+COPY --chown=superset scripts/create_atmosync_dashboard.py /app/atmosync/create_atmosync_dashboard.py
 
 RUN sed -i 's/\r$//' /app/atmosync/docker-init.sh /app/atmosync/docker-bootstrap.sh
 

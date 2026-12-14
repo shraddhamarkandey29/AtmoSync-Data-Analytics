@@ -1,4 +1,4 @@
-param([switch]$Rebuild, [switch]$Profile, [switch]$SkipRegistration)
+param([switch]$Rebuild, [switch]$Profile, [switch]$SkipRegistration, [switch]$OperationalMarts)
 
 $ErrorActionPreference = "Stop"
 
@@ -7,6 +7,7 @@ $composeFile = Join-Path $repoRoot "compose.yaml"
 $composeOverride = Join-Path $repoRoot "compose.visualization.yaml"
 $envFile = Join-Path $repoRoot ".env.visualization"
 $envExample = Join-Path $repoRoot ".env.example"
+$backendEnvFile = Join-Path $repoRoot ".env"
 $composeProject = "atmosync-visualization-snowflake"
 
 if (-not (Test-Path -LiteralPath $envFile)) {
@@ -65,6 +66,24 @@ if (-not $SkipRegistration) {
     }
 }
 
+$backendSettings = @{}
+if ($OperationalMarts) {
+    if (-not (Test-Path -LiteralPath $backendEnvFile)) {
+        throw "Create .env and configure the PostgreSQL reader credentials before using -OperationalMarts."
+    }
+    Get-Content -LiteralPath $backendEnvFile | ForEach-Object {
+        if ($_ -match '^\s*([^#=\s]+)\s*=\s*(.*)\s*$') {
+            $backendSettings[$matches[1]] = $matches[2].Trim('"').Trim("'")
+        }
+    }
+    foreach ($name in @("POSTGRES_DB", "SUPERSET_DB_USER", "SUPERSET_DB_PASSWORD", "POSTGRES_PORT")) {
+        $value = $backendSettings[$name]
+        if ([string]::IsNullOrWhiteSpace($value) -or $value.StartsWith("REPLACE_")) {
+            throw "Set $name in .env before using -OperationalMarts."
+        }
+    }
+}
+
 function Invoke-Compose {
     docker compose --project-directory $repoRoot -p $composeProject -f $composeFile -f $composeOverride --env-file $envFile @args
     if ($LASTEXITCODE -ne 0) {
@@ -98,8 +117,8 @@ if ($SkipRegistration) {
     if ($Profile) {
         Invoke-Compose exec -T superset python /app/atmosync/profile_snowflake_views.py
     }
-    Invoke-Compose exec -T superset python /app/atmosync/create_snowflake_dashboard.py
-    Write-Host "Superset dashboard updated using the registered Snowflake datasets."
+    Invoke-Compose exec -T superset python /app/atmosync/create_atmosync_dashboard.py
+    Write-Host "AtmoSync dashboard updated using the registered datasets."
     Write-Host "Superset: http://localhost:$($settings['SUPERSET_PORT'])"
     return
 }
@@ -125,6 +144,17 @@ if (-not $SkipRegistration) {
             schema = $settings["SNOWFLAKE_SCHEMA"]
         }
     }
+    if ($OperationalMarts) {
+        $tcpProbe = Test-NetConnection -ComputerName "localhost" -Port ([int]$backendSettings["POSTGRES_PORT"]) -WarningAction SilentlyContinue
+        if (-not $tcpProbe.TcpTestSucceeded) {
+            throw "The PostgreSQL reader port is not reachable. Start the AtmoSync backend data services first, then rerun with -OperationalMarts."
+        }
+        $payload.username = $backendSettings["SUPERSET_DB_USER"]
+        $payload.password = $backendSettings["SUPERSET_DB_PASSWORD"]
+        $payload.host = "host.docker.internal"
+        $payload.port = [int]$backendSettings["POSTGRES_PORT"]
+        $payload.database = $backendSettings["POSTGRES_DB"]
+    }
     $payloadJson = $payload | ConvertTo-Json -Depth 5 -Compress
     $payloadJson |
         docker compose --project-directory $repoRoot -p $composeProject -f $composeFile -f $composeOverride --env-file $envFile exec -T superset python /app/atmosync/superset_register.py
@@ -136,7 +166,7 @@ if (-not $SkipRegistration) {
 if ($Profile) {
     Invoke-Compose exec -T superset python /app/atmosync/profile_snowflake_views.py
 }
-Invoke-Compose exec -T superset python /app/atmosync/create_snowflake_dashboard.py
+Invoke-Compose exec -T superset python /app/atmosync/create_atmosync_dashboard.py
 
-Write-Host "Superset, the five Snowflake datasets, and the shipment dashboard are ready."
+Write-Host "Superset, its registered data sources, and the AtmoSync dashboard are ready."
 Write-Host "Superset: http://localhost:$($settings['SUPERSET_PORT'])"

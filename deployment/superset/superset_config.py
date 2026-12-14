@@ -43,7 +43,7 @@ def redis_url(db: int) -> str:
 
 CACHE_CONFIG = {
     "CACHE_TYPE": "RedisCache",
-    "CACHE_DEFAULT_TIMEOUT": 300,
+    "CACHE_DEFAULT_TIMEOUT": 60,
     "CACHE_KEY_PREFIX": "atmosync_cache_",
     "CACHE_REDIS_URL": redis_url(2),
 }
